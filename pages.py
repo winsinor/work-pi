@@ -529,9 +529,12 @@ def build_display(store: DataStore) -> dict:
         return {"pages": [{"_name": "ooo", "title": "Out of Office", "lines": lines}], "display_mode": "OOO"}
 
     if state == "TRAVEL" and _enabled("travel"):
+        ret_str = return_date.strftime("%a %b %-d") if return_date else ""
         lines = [{"text": "Traveling to Work", "size": 3, "color": "white"}]
         if event_location:
-            lines.append({"text": f"({event_location})", "size": 1, "color": "cyan"})
+            lines.append({"text": f"({event_location})", "size": 2, "color": "cyan"})
+        if ret_str:
+            lines.append({"text": f"Returning {ret_str}", "size": 1, "color": "cyan"})
         return {"pages": [{"_name": "travel", "title": "Traveling to Work", "lines": lines}], "display_mode": "TRAVEL"}
 
     if state == "HOLIDAY" and _enabled("holiday"):

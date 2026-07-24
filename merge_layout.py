@@ -29,6 +29,16 @@ for section in ("pages", "line_positions"):
             inst.setdefault(section, {})[key] = val
             changed = True
             print(f"  Added {section}.{key}")
+        elif (section == "line_positions"
+              and isinstance(val, list)
+              and isinstance(inst[section][key], list)
+              and len(val) > len(inst[section][key])):
+            # Repo added more lines to an existing page — append only the new
+            # entries so user-edited positions for existing lines are preserved.
+            new_entries = val[len(inst[section][key]):]
+            inst[section][key].extend(new_entries)
+            changed = True
+            print(f"  Extended {section}.{key} with {len(new_entries)} new line(s)")
 
 if changed:
     tmp = inst_path + ".tmp"
