@@ -573,7 +573,7 @@ const PAGE_LINE_LABELS = {
   wfh:            ["Status text"],
   ooo:            ["Status text",   "Return date"],
   holiday:        ["Event name"],
-  travel:         ["Traveling to Work", "Location", "Return date"],
+  travel:         ["Traveling for Work", "Location", "Return date"],
 };
 
 function buildPageProps(name) {

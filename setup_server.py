@@ -466,9 +466,9 @@ _DEMO_PAGES: dict = {
     },
     "travel": {
         "_name": "travel",
-        "title": "Traveling to Work",
+        "title": "Traveling for Work",
         "lines": [
-            {"text": "Traveling to Work", "size": 3, "color": "white"},
+            {"text": "Traveling for Work", "size": 3, "color": "white"},
             {"text": "(Brighton, MI)",    "size": 2, "color": "cyan"},
             {"text": "Returning Mon Jan 20", "size": 1, "color": "cyan"},
         ],
