@@ -24,7 +24,7 @@ import stats as stats_mod
 import touch as touch_mod
 from data import DataStore, local_now
 from pages import (
-    build_setup_page, build_loading_page, build_shutdown_page,
+    build_setup_page, build_loading_page, build_shutdown_page, build_deploy_page,
     get_display,
 )
 from render import (
@@ -62,6 +62,7 @@ _fetch_gate.set()
 # Set by the touch thread on a power-off long-press; the main loop performs the
 # actual shutdown so two threads never write the framebuffer concurrently.
 _shutdown_req = threading.Event()
+_deploy_req   = threading.Event()
 
 
 def _in_sleep_window(cfg: dict, now_dt) -> bool:
@@ -120,6 +121,33 @@ def _launch_prerender(page: dict, layout: dict, rotate_180: bool) -> None:
 
 
 # ── Shutdown ────────────────────────────────────────────────────────────────────────
+
+def _do_deploy(cfg: dict, layout: dict):
+    print("[deploy] starting deploy from stats overlay…")
+    W   = cfg["display"]["width"]
+    H   = cfg["display"]["height"]
+    fb  = cfg["display"]["framebuffer"]
+    rot = cfg["display"].get("rotation", 0)
+
+    frame = render_page_rgb565(build_deploy_page(), layout, rotate_180=(rot == 180))
+    _write_frame(frame, fb)
+
+    # Launch the deploy script detached so it survives the 'systemctl restart'
+    # it issues at the end.  start_new_session puts it in its own process group
+    # so our SIGTERM doesn't propagate to it.
+    deploy_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy")
+    proc = subprocess.Popen(
+        ["/bin/bash", deploy_script],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    # Block until the script finishes (normal path: the script's
+    # 'systemctl restart' kills us first and we never return).
+    # If the deploy fails without restarting, proc.wait() returns and
+    # the caller drops back to the main loop.
+    proc.wait()
+
 
 def _do_shutdown(cfg: dict, layout: dict):
     print("[shutdown] shutting down…")
@@ -363,12 +391,14 @@ def main():
     def _on_long_press(sx: int, sy: int) -> None:
         nonlocal _stats_active
         if _stats_active:
-            # Only the drawn power-off button (bottom of the overlay) powers
-            # off — a long-press elsewhere on the stats screen does nothing.
+            # Bottom zone is split: left half = Deploy, right half = Power Off.
             if sy >= int(H * stats_mod.POWEROFF_Y_FRAC):
-                _shutdown_req.set()
-                _stats_wake.set()   # wake the stats wait promptly
-                _nav_q.put(0)       # wake a page/sleep wait without navigating
+                if sx < W // 2:
+                    _deploy_req.set()
+                else:
+                    _shutdown_req.set()
+                _stats_wake.set()
+                _nav_q.put(0)
         elif W // 3 <= sx <= 2 * W // 3:
             _stats_active = True
             _stats_wake.set()
@@ -422,8 +452,14 @@ def main():
     idx = 0
     _page_entered = time.time()
     while True:
-        # Power-off requested from the stats overlay — run it here on the main
-        # thread so the render loop can't overwrite the shutdown screens.
+        # Deploy / power-off requested from the stats overlay — handled on the
+        # main thread so nothing else can overwrite the status screen.
+        if _deploy_req.is_set():
+            _deploy_req.clear()
+            _do_deploy(cfg, layout)
+            # Normally never reached (service is restarted by deploy script).
+            _stats_active = False
+
         if _shutdown_req.is_set():
             _do_shutdown(cfg, layout)
             return

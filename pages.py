@@ -355,6 +355,17 @@ def build_sleep_page() -> dict:
     }
 
 
+def build_deploy_page() -> dict:
+    return {
+        "_name": "loading",
+        "title": "Deploying",
+        "lines": [
+            {"text": "Deploying…", "size": 2, "color": "white"},
+            {"text": "Service will restart", "size": 1, "color": "cyan"},
+        ],
+    }
+
+
 def build_shutdown_page() -> dict:
     return {
         "_name": "shutdown",
