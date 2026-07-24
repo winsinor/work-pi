@@ -393,7 +393,7 @@ def main():
         if _stats_active:
             # Bottom zone is split: left half = Deploy, right half = Power Off.
             if sy >= int(H * stats_mod.POWEROFF_Y_FRAC):
-                if sx < W // 2:
+                if sx >= W // 2:
                     _deploy_req.set()
                 else:
                     _shutdown_req.set()

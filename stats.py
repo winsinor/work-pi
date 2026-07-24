@@ -280,17 +280,17 @@ def render_stats_rgb565(monitor: StatsMonitor, W: int, H: int,
         except AttributeError:
             return len(text) * 6, 11, 0
 
-    # Deploy button (left half)
-    draw.rectangle([4, btn_top, mid - 3, H - 4], fill=(10, 60, 120), outline=(60, 140, 220))
-    dtw, dth, dto = _btn_text("Hold to Deploy", f_btn)
-    draw.text(((mid // 2) - dtw // 2, btn_top + (btn_h - dth) // 2 - dto),
-              "Hold to Deploy", fill=(160, 210, 255), font=f_btn)
-
-    # Power-off button (right half)
-    draw.rectangle([mid + 3, btn_top, W - 4, H - 4], fill=(120, 20, 20), outline=(220, 60, 60))
+    # Power-off button (left half)
+    draw.rectangle([4, btn_top, mid - 3, H - 4], fill=(120, 20, 20), outline=(220, 60, 60))
     ptw, pth, pto = _btn_text("Hold to Power Off", f_btn)
-    draw.text(((mid + W) // 2 - ptw // 2, btn_top + (btn_h - pth) // 2 - pto),
+    draw.text(((mid // 2) - ptw // 2, btn_top + (btn_h - pth) // 2 - pto),
               "Hold to Power Off", fill=(255, 200, 200), font=f_btn)
+
+    # Deploy button (right half)
+    draw.rectangle([mid + 3, btn_top, W - 4, H - 4], fill=(10, 60, 120), outline=(60, 140, 220))
+    dtw, dth, dto = _btn_text("Hold to Deploy", f_btn)
+    draw.text(((mid + W) // 2 - dtw // 2, btn_top + (btn_h - dth) // 2 - dto),
+              "Hold to Deploy", fill=(160, 210, 255), font=f_btn)
 
     if rotate_180:
         img = img.rotate(180)
