@@ -823,6 +823,15 @@ class SetupHandler(BaseHTTPRequestHandler):
                     merged[k].update(v)
                 else:
                     merged[k] = v
+            # Normalize any line_positions entries that are dicts ({"0":{...}}) back to
+            # arrays ([{...}]). This can happen when the JS editor's setAt creates a new
+            # entry for a page that had no prior positions — it produces {"0":{h:X}}
+            # instead of [{h:X}], which Python then iterates as string keys, not values.
+            lp = merged.get("line_positions", {})
+            for pname, entries in list(lp.items()):
+                if isinstance(entries, dict):
+                    max_i = max((int(k) for k in entries if k.isdigit()), default=-1)
+                    lp[pname] = [entries.get(str(i), {}) for i in range(max_i + 1)]
             self._send_json(merged)
 
         elif path == "/api/spotify/redirect-uri":
