@@ -534,7 +534,7 @@ def build_display(store: DataStore) -> dict:
         if event_location:
             lines.append({"text": f"({event_location})", "size": 2, "color": "cyan"})
         if ret_str:
-            lines.append({"text": f"Returning {ret_str}", "size": 1, "color": "cyan"})
+            lines.append({"text": f"Returning {ret_str}", "size": 1, "color": "white"})
         return {"pages": [{"_name": "travel", "title": "Traveling for Work", "lines": lines}], "display_mode": "TRAVEL"}
 
     if state == "HOLIDAY" and _enabled("holiday"):
