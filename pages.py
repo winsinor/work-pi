@@ -204,8 +204,10 @@ def build_calendar_page(store: DataStore) -> dict | None:
     for ev in events:
         try:
             start = datetime.fromisoformat(ev["start_iso"])
+            end   = datetime.fromisoformat(ev["end_iso"])
             mins  = int((start - now).total_seconds() / 60)
-            if mins > -30 and (mins <= 0 or start.date() == today):
+            # Keep event visible until it ends, not just 30 min after it starts.
+            if end > now and (mins <= 0 or start.date() == today):
                 upcoming.append({**ev, "minutes_until": mins})
         except Exception:
             pass
