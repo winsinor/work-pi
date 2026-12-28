@@ -42,4 +42,4 @@ jobs:
       - uses: actions/checkout@v6
       - run: sudo apt-get update -q && sudo apt-get install -yq fonts-freefont-ttf python3-pip rsync
       - run: grep -v RPi.GPIO requirements.txt | sudo /usr/bin/python3 -m pip install -r /dev/stdin
-      - run: sudo bash tests/service_test.sh
+      - run: sudo CI=true bash tests/service_test.sh
