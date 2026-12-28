@@ -45,8 +45,8 @@ def fill_gradient(img: "Image.Image", top: tuple, bottom: tuple) -> None:
         b = np.array(bottom, np.float32)
         f = np.linspace(0.0, 1.0, H, dtype=np.float32).reshape(H, 1)
         rows = t * (1.0 - f) + b * f                        # H×3
-        arr = np.repeat(rows[:, None, :], W, axis=1)       # H×W×3
-        img.paste(Image.fromarray(arr.astype(np.uint8), "RGB"))
+        column = Image.fromarray(rows.astype(np.uint8)[:, None, :].copy(), "RGB")
+        img.paste(column.resize((W, H), Image.NEAREST))
     else:
         d = ImageDraw.Draw(img)
         for y in range(H):
@@ -141,8 +141,17 @@ def get_font(pt_size, layout: dict):
 
 # ── Text helpers ───────────────────────────────────────────────────────────────────────
 
-def text_size(draw, text: str, font) -> tuple:
-    bb = draw.textbbox((0, 0), text, font=font)
+# Every page is drawn on an RGB image, so one of them can do all the measuring.
+_ruler = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+
+def text_size(_draw, text: str, font) -> tuple:
+    return _text_size(text, font)
+
+
+@functools.lru_cache(maxsize=512)   # measuring takes as long as drawing, and pages repeat
+def _text_size(text: str, font) -> tuple:
+    bb = _ruler.textbbox((0, 0), text, font=font)
     return bb[2] - bb[0], bb[3] - bb[1]
 
 
@@ -246,6 +255,7 @@ _SAT_TARGET   = 0.25   # mute the tint down to roughly this once corrected
 _COMFORT_RATIO = 7.0   # extra luminance margin sought when hues collide
 
 
+@functools.lru_cache(maxsize=256)   # pages repeat the same few colours
 def contrast_safe(color: tuple, bg: tuple, min_ratio: float = 4.5) -> tuple:
     """Make `color` readable against `bg`, blending toward white only as needed.
 

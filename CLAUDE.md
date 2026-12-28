@@ -241,9 +241,10 @@ Shared helper `to_rgb565(img)` in `drawing.py`. With numpy it packs whole 32-bit
 
 ## Performance notes (Pi 1B+)
 
-- **Measure with `timing_report.py` on the Pi**, not on a PC: the ratios differ a lot. Measured on the 1B+ (Dec 2026, before the glow/conversion speed-up): 190–270ms per page, 11s to load the program
+- **Measure with `timing_report.py` on the Pi**, not on a PC: the ratios differ a lot. Measured on the 1B+ (Dec 2026): calendar and commute ~120ms, forecast ~210ms (before text measurements were cached), 11s to load the program
 - **Rendering**: ~200ms/frame × 8s dwell ≈ 2% average CPU
 - **Moving pages**: a scrolling title redraws ~15×/s (`SCROLL_TICK_S`), now playing 4×/s (`NOW_PLAYING_TICK_S`) since its clock only changes once a second
+- **Text**: `text_size()` and `contrast_safe()` remember their answers; measuring text costs as much as drawing it
 - **Status glow**: `_vignette_map()` caches which shade each pixel gets, so a page only computes a few hundred shades
 - **Spotify logo**: the official PNG is huge, so `prepare_logo()` loads it on the fetch thread before the page first appears
 - **ICS/calendar parsing**: `recurring_ical_events` can spike 300–500ms on ARMv6 — **minimum 5-minute interval enforced** in setup UI; do not lower below 300s

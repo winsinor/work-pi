@@ -23,6 +23,7 @@ import statistics
 import config
 import data
 import drawing
+import now_playing_page
 import pages
 import render
 import stats
@@ -88,6 +89,7 @@ def main() -> None:
     print(f"Starting up: loading the program took {_IMPORT_S:.1f}s\n")
 
     print(f"  {'milliseconds':<34}{'typical':>9}{'slowest':>10}")
+    show("load the Spotify logo (once)", measure(now_playing_page.prepare_logo, 1))
     print("Drawing a page")
     drawn = [show(name, measure(lambda p=page: render.render_page_rgb565(p, layout), 3))
              for name, page in DEMO_PAGES.items()]
