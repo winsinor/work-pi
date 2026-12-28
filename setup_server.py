@@ -16,7 +16,6 @@ import secrets
 import socket
 import socketserver
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -1052,12 +1051,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json({"error": "That file isn't a readable image"}, 400)
             return
-        os.makedirs(_CUSTOM_IMAGES_DIR, exist_ok=True)
-        # Write then rename, so the display never picks up half a file
-        fd, tmp = tempfile.mkstemp(dir=_CUSTOM_IMAGES_DIR, suffix=".tmp")
-        with os.fdopen(fd, "wb") as f:
-            f.write(file_data)
-        os.replace(tmp, os.path.join(_CUSTOM_IMAGES_DIR, file_name))
+        cfg_module.write_atomic(os.path.join(_CUSTOM_IMAGES_DIR, file_name), file_data)
         self._send_json({"status": "saved", "filename": file_name})
 
     def _post_delete_image(self, body: bytes) -> None:
@@ -1085,18 +1079,9 @@ class SetupHandler(BaseHTTPRequestHandler):
         if not data:
             self._send_json({"error": "Empty layout"}, 400)
             return
-        dir_ = os.path.dirname(os.path.abspath(_LAYOUT_FILE))
-        os.makedirs(dir_, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")
         try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp, _LAYOUT_FILE)
+            cfg_module.write_json(_LAYOUT_FILE, data)
         except Exception as exc:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
             self._send_json({"error": str(exc)}, 500)
             return
         try:

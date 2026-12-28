@@ -107,6 +107,7 @@ stays_up() {
     done
 }
 
+sync    # finish writing the update to the card, in case the power fails
 echo "==> Restarting $SERVICE …"
 sudo systemctl restart "$SERVICE"
 echo "==> Checking that it stays up (25s) …"

@@ -60,3 +60,28 @@ def test_config_files_are_private():
 def test_calendar_interval_floor():
     write(json.dumps({"calendar": {"update_interval_s": 5}}))
     assert config.load()["calendar"]["update_interval_s"] == 300
+
+
+def test_write_reaches_the_card_before_replacing_the_old_file(tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    target.write_bytes(b"old")
+    steps = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (steps.append("sync"), real_fsync(fd)))
+    monkeypatch.setattr(os, "replace", lambda a, b: (steps.append("replace"), real_replace(a, b)))
+    config.write_atomic(str(target), b"new")
+    assert steps == ["sync", "replace", "sync"]   # the file, the swap, the folder
+    assert target.read_bytes() == b"new"
+
+
+def test_failed_write_keeps_the_old_file(tmp_path, monkeypatch):
+    target = tmp_path / "f"
+    target.write_bytes(b"old")
+
+    def card_error(fd):
+        raise OSError("I/O error")
+    monkeypatch.setattr(os, "fsync", card_error)
+    with pytest.raises(OSError):
+        config.write_atomic(str(target), b"new")
+    assert target.read_bytes() == b"old"
+    assert os.listdir(tmp_path) == ["f"]

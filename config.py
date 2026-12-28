@@ -214,7 +214,7 @@ def remember_good() -> None:
                 return   # unchanged — avoid an SD card write
         except (OSError, ValueError):
             pass
-        _write_atomic(LAST_GOOD_FILE, raw)
+        write_json(LAST_GOOD_FILE, raw)
     except (OSError, ValueError):
         pass
 
@@ -268,13 +268,14 @@ def load() -> dict:
     return merged
 
 
-def _write_atomic(path: str, data: dict) -> None:
+def write_atomic(path: str, data: bytes) -> None:
+    """Replace a file so that a power cut leaves either the old or the new one, whole."""
     dir_ = os.path.dirname(os.path.abspath(path))
     os.makedirs(dir_, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")   # created 0600
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -284,11 +285,26 @@ def _write_atomic(path: str, data: dict) -> None:
         except OSError:
             pass
         raise
+    # The rename lives in the folder, which has to reach the card as well.
+    try:
+        dir_fd = os.open(dir_, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass   # not every filesystem allows this; the file itself is safe
+    finally:
+        os.close(dir_fd)
+
+
+def write_json(path: str, data: dict) -> None:
+    write_atomic(path, json.dumps(data, indent=2).encode())
 
 
 def save(cfg: dict) -> None:
     """Atomically write config to disk."""
-    _write_atomic(CONFIG_FILE, cfg)
+    write_json(CONFIG_FILE, cfg)
     remember_good()
 
 

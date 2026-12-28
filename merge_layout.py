@@ -55,6 +55,8 @@ if changed:
     tmp = inst_path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(inst, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())   # on the card before it replaces the old one
     os.replace(tmp, inst_path)
     print("  work_layout.json updated.")
 else:
