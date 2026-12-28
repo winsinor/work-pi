@@ -237,19 +237,15 @@ File list is cached by directory mtime (`_ci_files_cache`) — only re-scanned w
 
 ## RGB565 framebuffer
 
-Shared helper `to_rgb565(img)` in `drawing.py`. Uses numpy fast path when available (~5–10x faster on ARMv6), falls back to pure Python:
-
-```python
-# numpy path (preferred)
-arr = np.frombuffer(img.tobytes(), np.uint8).reshape(-1, 3)
-r, g, b = arr[:,0].astype(np.uint16), arr[:,1].astype(np.uint16), arr[:,2].astype(np.uint16)
-buf = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-return buf.astype('<u2').tobytes()
-```
+Shared helper `to_rgb565(img)` in `drawing.py`. With numpy it packs whole 32-bit pixels a strip at a time (`to_rgb565_array()`); without, it falls back to a pure Python loop.
 
 ## Performance notes (Pi 1B+)
 
-- **Rendering**: ~200ms/frame × 8s dwell ≈ 2.5% average CPU — dominant cost
+- **Measure with `timing_report.py` on the Pi**, not on a PC: the ratios differ a lot. Measured on the 1B+ (Dec 2026, before the glow/conversion speed-up): 190–270ms per page, 11s to load the program
+- **Rendering**: ~200ms/frame × 8s dwell ≈ 2% average CPU
+- **Moving pages**: a scrolling title redraws ~15×/s (`SCROLL_TICK_S`), now playing 4×/s (`NOW_PLAYING_TICK_S`) since its clock only changes once a second
+- **Status glow**: `_vignette_map()` caches which shade each pixel gets, so a page only computes a few hundred shades
+- **Spotify logo**: the official PNG is huge, so `prepare_logo()` loads it on the fetch thread before the page first appears
 - **ICS/calendar parsing**: `recurring_ical_events` can spike 300–500ms on ARMv6 — **minimum 5-minute interval enforced** in setup UI; do not lower below 300s
 - **Layout cache**: `load_layout()` returns a cached scaled dict; only reloads on file mtime change — no deepcopy on every loop iteration
 - **Custom image cache**: keyed by `(path, mtime, W, H)` — `Image.open/fit` only runs on first render per track

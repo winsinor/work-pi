@@ -1,6 +1,7 @@
 """Drawing primitives shared by every page: colours, fonts, text fitting, RGB565."""
 from __future__ import annotations
 
+import functools
 import math
 
 from PIL import Image, ImageDraw, ImageFont
@@ -80,6 +81,23 @@ def vignette_at(edge: tuple, center: tuple, x: int, y: int, W: int, H: int) -> t
     return tuple(int(edge[i] * (1 - t) + center[i] * t) for i in range(3))
 
 
+@functools.lru_cache(maxsize=4)
+def _vignette_map(W: int, H: int) -> tuple:
+    """(index per pixel, distinct values): _vignette_t for the whole screen.
+
+    It only depends on the size, and has a few hundred distinct values, so a page
+    just works out those shades and looks each pixel up. That takes a fraction of
+    the time of blending every pixel, which matters on the Pi 1.
+    """
+    ys = np.arange(H).reshape(H, 1)
+    xs = np.arange(W).reshape(1, W)
+    band = max(1.0, min(W, H) / _VIGNETTE_BAND_DIV)
+    cx = np.clip(band - np.minimum(xs, W - 1 - xs), 0, None).astype(np.float32)
+    cy = np.clip(band - np.minimum(ys, H - 1 - ys), 0, None).astype(np.float32)
+    t, index = np.unique(np.clip(1.0 - np.hypot(cx, cy) / band, 0.0, 1.0), return_inverse=True)
+    return index.ravel(), t
+
+
 def fill_vignette(img: "Image.Image", edge: tuple, center: tuple) -> None:
     """Paint a vignette: saturated `edge` colour around the border fading inward
     to a dark `center` colour, in place. Keeps the readable dark core for text
@@ -89,20 +107,12 @@ def fill_vignette(img: "Image.Image", edge: tuple, center: tuple) -> None:
     if W <= 1 or H <= 1:
         return
     if NUMPY:
-        ys = np.arange(H).reshape(H, 1)
-        xs = np.arange(W).reshape(1, W)
-        dx = np.minimum(xs, W - 1 - xs)
-        dy = np.minimum(ys, H - 1 - ys)
-        band = max(1.0, min(W, H) / _VIGNETTE_BAND_DIV)
-        # Rounded-rectangle falloff: Euclidean distance from the inset core so
-        # the inner edge of the glow has rounded corners, not square ones.
-        cx = np.clip(band - dx, 0, None).astype(np.float32)
-        cy = np.clip(band - dy, 0, None).astype(np.float32)
-        t = np.clip(1.0 - np.hypot(cx, cy) / band, 0.0, 1.0)  # H×W
-        e = np.array(edge, np.float32)
-        c = np.array(center, np.float32)
-        arr = e * (1.0 - t)[..., None] + c * t[..., None]   # H×W×3
-        img.paste(Image.fromarray(arr.astype(np.uint8), "RGB"))
+        index, t = _vignette_map(W, H)
+        t = t[:, None]
+        shades = np.full((len(t), 4), 255, np.uint8)
+        shades[:, :3] = np.array(edge, np.float32) * (1.0 - t) + np.array(center, np.float32) * t
+        pixels = shades.view(np.uint32).ravel().take(index)
+        img.paste(Image.frombytes("RGB", (W, H), pixels.tobytes(), "raw", "RGBX"))
     else:
         d = ImageDraw.Draw(img)
         for y in range(H):
@@ -302,6 +312,10 @@ def adaptive_text_colors(bg: tuple) -> tuple:
 
 # ── RGB565 ───────────────────────────────────────────────────────────────────────
 
+# Smaller strips use less memory, but each one costs numpy call overhead.
+_STRIP_PX = 16384
+
+
 def to_rgb565(img: "Image.Image") -> bytes:
     """Convert a PIL RGB image to little-endian RGB565 bytes.
 
@@ -310,9 +324,7 @@ def to_rgb565(img: "Image.Image") -> bytes:
     the previous px[x,y] nested loop approach).
     """
     if NUMPY:
-        a = np.frombuffer(img.tobytes(), np.uint8).reshape(-1, 3).astype(np.uint16)
-        p = ((a[:, 0] & 0xF8) << 8) | ((a[:, 1] & 0xFC) << 3) | (a[:, 2] >> 3)
-        return p.astype('<u2').tobytes()
+        return to_rgb565_array(img).tobytes()
     raw = img.tobytes()
     n   = len(raw) // 3
     buf = bytearray(n * 2)
@@ -325,10 +337,29 @@ def to_rgb565(img: "Image.Image") -> bytes:
 
 
 def to_rgb565_array(img: "Image.Image") -> "np.ndarray":
-    """Convert PIL RGB image to H×W uint16 numpy array in little-endian RGB565."""
-    a = np.frombuffer(img.tobytes(), np.uint8).reshape(-1, 3).astype(np.uint16)
-    p = ((a[:, 0] & 0xF8) << 8) | ((a[:, 1] & 0xFC) << 3) | (a[:, 2] >> 3)
-    return p.astype('<u2').reshape(img.height, img.width)
+    """Convert PIL RGB image to H×W uint16 numpy array in little-endian RGB565.
+
+    Works on whole pixels (32 bits: red, green, blue, unused), a strip at a time
+    in reused buffers, which touches far less memory than handling the colours
+    of the whole screen separately.
+    """
+    pixels = np.frombuffer(img.tobytes("raw", "RGBX"), '<u4')
+    out    = np.empty(len(pixels), '<u2')
+    word   = np.empty(min(_STRIP_PX, len(pixels)), np.uint32)
+    part   = np.empty_like(word)
+    for start in range(0, len(pixels), _STRIP_PX):
+        src  = pixels[start:start + _STRIP_PX]
+        w, p = word[:len(src)], part[:len(src)]
+        np.bitwise_and(src, 0xF8, out=w)
+        w <<= 8
+        np.right_shift(src, 5, out=p)
+        p &= 0x7E0
+        w |= p
+        np.right_shift(src, 19, out=p)
+        p &= 0x1F
+        w |= p
+        out[start:start + len(src)] = w
+    return out.reshape(img.height, img.width)
 
 
 def rotate_rgb565(data: bytes) -> bytes:

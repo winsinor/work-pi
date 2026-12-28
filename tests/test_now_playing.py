@@ -298,3 +298,22 @@ def test_spotify_unused_unless_connected(cfg, monkeypatch):
     monkeypatch.setattr(now_playing.requests, "post", lambda *a, **k: pytest.fail("network call"))
     monkeypatch.setattr(now_playing, "_spotify_token", {"access_token": None, "expires_at": 0.0})
     assert now_playing.fetch_spotify(data.DataStore(cfg)) is None
+
+
+def test_logo_is_loaded_by_the_fetch_thread(cfg, monkeypatch, tmp_path):
+    """The first load is slow on the Pi, so drawing mustn't be what triggers it."""
+    logo = tmp_path / "logo.png"
+    Image.new("RGBA", (3000, 900), (29, 185, 84, 255)).save(logo)
+    monkeypatch.setattr(now_playing_page, "_SPOTIFY_LOGO_FILE", str(logo))
+    monkeypatch.setattr(now_playing_page, "_spotify_logo_cache", {})
+
+    def sleep(seconds):
+        raise SystemExit
+    monkeypatch.setattr(work_display.time, "sleep", sleep)
+    store = data.DataStore(cfg)
+    track = {"source": "spotify", "track": "T", "art": None}
+    with pytest.raises(SystemExit):
+        work_display._now_playing_loop("spotify", store, store.spotify, lambda s: track)
+    monkeypatch.setattr(now_playing_page.Image, "open", lambda *a: pytest.fail("loaded while drawing"))
+    layout = {"canvas": {"width": 320, "height": 240}, "font": {"path": ""}}
+    assert now_playing_page.render_now_playing(track, layout).getpixel((300, 20)) == (29, 185, 84)

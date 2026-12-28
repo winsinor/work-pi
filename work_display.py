@@ -30,7 +30,7 @@ from data import (
     in_commute_window, local_now,
 )
 from now_playing import TryLater, fetch_art, fetch_navidrome, fetch_spotify
-from now_playing_page import prefetch_art
+from now_playing_page import prefetch_art, prepare_logo
 from pages import (
     build_setup_page, build_loading_page, build_shutdown_page, build_deploy_page,
     build_deploy_failed_page,
@@ -40,7 +40,8 @@ from page_layout import load_layout
 from render import render_page_rgb565, render_sleep_frame, solid_frame
 from scrolling import calendar_needs_scroll, calendar_scroll_complete
 
-_ANIMATION_TICK_S = 0.067  # seconds between redraws of moving pages (≈15 fps)
+SCROLL_TICK_S      = 0.067   # seconds between redraws of a scrolling title (≈15 fps)
+NOW_PLAYING_TICK_S = 0.25    # the times change once a second and the bar moves slower still
 
 # Set while the now-playing page is on screen; the other fetch threads hold off so
 # they don't make its progress bar stutter.
@@ -261,6 +262,8 @@ def _now_playing_loop(name: str, store: DataStore, cache, fetch) -> None:
         delay = cache.ttl
         try:
             track = fetch(store)
+            if track and name == "spotify":
+                prepare_logo()
             cache.set(track)
             # Only rebuild the display when the track changes. Otherwise the page
             # object stays the same between polls and the render cache stays warm.
@@ -608,7 +611,7 @@ class Dashboard:
             dwell *= 3   # let a long title finish
         animated = scrolling or name == "spotify"
         if animated:
-            redraw_in = _ANIMATION_TICK_S
+            redraw_in = SCROLL_TICK_S if scrolling else NOW_PLAYING_TICK_S
         else:
             # Redraw on the minute so the clock and countdowns are never behind
             now       = local_now(self.cfg)

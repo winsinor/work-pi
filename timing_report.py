@@ -29,6 +29,7 @@ import stats
 import text_page
 from demo_pages import DEMO_PAGES
 from page_layout import load_layout
+from work_display import NOW_PLAYING_TICK_S, SCROLL_TICK_S
 
 _IMPORT_S = time.perf_counter() - _started
 
@@ -122,8 +123,9 @@ def main() -> None:
     typical = statistics.mean(drawn)
     print("\nWhat that means")
     print(f"  Changing pages uses about {typical / dwell / 10:.1f}% of the processor")
-    for name, ms in (("the now-playing page", tick), ("a scrolling title", roll)):
-        print(f"  While showing {name}, about {min(100.0, ms / (ms + 67) * 100):.0f}%")
+    for name, ms, wait_s in (("the now-playing page", tick, NOW_PLAYING_TICK_S),
+                             ("a scrolling title", roll, SCROLL_TICK_S)):
+        print(f"  While showing {name}, about {ms / (ms + wait_s * 1000) * 100:.0f}%")
 
 
 if __name__ == "__main__":

@@ -225,3 +225,23 @@ def test_timing_report_runs():
     out = subprocess.run([sys.executable, "timing_report.py"], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert "Changing pages uses about" in out.stdout
+
+
+def test_screen_format_matches_the_definition():
+    rng = np.random.default_rng(1)
+    pixels = rng.integers(0, 256, (24, 32, 3), np.uint8)
+    got = drawing.to_rgb565_array(Image.fromarray(pixels))
+    for y, x in np.ndindex(24, 32):
+        r, g, b = map(int, pixels[y, x])
+        assert got[y, x] == (r >> 3) << 11 | (g >> 2) << 5 | b >> 3
+
+
+@pytest.mark.parametrize("size", [(320, 240), (128, 160)])
+def test_glow_matches_the_definition(size):
+    edge, center = (160, 62, 29), (3, 0, 9)
+    img = Image.new("RGB", size)
+    drawing.fill_vignette(img, edge, center)
+    for x in range(0, size[0], 7):
+        for y in (0, 1, 5, 13, 29, size[1] // 2, size[1] - 1):
+            want = drawing.vignette_at(edge, center, x, y, *size)
+            assert all(abs(a - b) <= 1 for a, b in zip(img.getpixel((x, y)), want)), (x, y)

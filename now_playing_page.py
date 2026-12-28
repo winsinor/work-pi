@@ -71,6 +71,15 @@ _spotify_logo_cache: dict = {}  # h → PIL Image (RGBA, aspect-preserved)
 _SPOTIFY_LOGO_FILE = os.path.join(_BASE, "icons", "spotify_logo.png")
 
 
+def prepare_logo() -> None:
+    """Load the Spotify logo ahead of time.
+
+    The official file is thousands of pixels wide, so the first load takes the
+    Pi 1 seconds. The fetch thread does it, so the display doesn't stop for it.
+    """
+    _load_spotify_logo(_LOGO_H)
+
+
 def _load_spotify_logo(target_h: int) -> "Image.Image | None":
     """Load icons/spotify_logo.png scaled to target_h, preserving aspect ratio."""
     if target_h in _spotify_logo_cache:
@@ -174,6 +183,7 @@ _BLUE  = (0,  132, 255)   # Navidrome
 _DIM   = (51,  51,  51)
 
 _HEADER_H   = 42
+_LOGO_H     = round((_HEADER_H - 10) * 0.8)
 _BAR_ZONE   = 34    # px reserved at the bottom: bar, time labels, edge clearance
 _EDGE       = 8     # minimum margin from the display edges
 _CONTENT_Y  = _HEADER_H + 1
@@ -213,7 +223,7 @@ def _draw_header(img, draw, page: dict, text_c: tuple, muted_c: tuple, layout: d
     W       = layout["canvas"]["width"]
     font    = get_font(14, layout)
     spotify = page.get("source") != "navidrome"
-    logo    = _load_spotify_logo(round((_HEADER_H - 10) * 0.8)) if spotify else None
+    logo    = _load_spotify_logo(_LOGO_H) if spotify else None
     if logo is not None:
         logo_x = W - 3 - logo.width
         img.paste(logo, (logo_x, (_HEADER_H - logo.height) // 2), logo)
