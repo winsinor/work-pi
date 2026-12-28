@@ -440,6 +440,16 @@
           <option value="180">180° (upside-down)</option>
         </select>
       </div>
+      <div class="field">
+        <label>Touch direction</label>
+        <label style="display:flex; align-items:center; gap:8px; text-transform:none; letter-spacing:0">
+          <input type="checkbox" id="touch-flip-x" style="width:auto"> Flip left/right
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; text-transform:none; letter-spacing:0">
+          <input type="checkbox" id="touch-flip-y" style="width:auto"> Flip top/bottom
+        </label>
+        <p class="hint">Tick these if taps land on the opposite side, which usually happens after rotating 180°.</p>
+      </div>
     </div>
     <div class="section">
       <div class="section-title">GPIO Buttons</div>
@@ -839,12 +849,16 @@ function initTags(wrapperId, initial=[]) {
   const inp = document.createElement('input');
   inp.className = 'tags-input';
   inp.placeholder = 'Type and press Enter';
+  const commit = () => {
+    const val = inp.value.trim().toLowerCase();
+    if (val && !tags.includes(val)) { tags.push(val); render(); }
+    inp.value = '';
+  };
+  inp.addEventListener('blur', commit);
   inp.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault();
-      const val = inp.value.trim().toLowerCase();
-      if (val && !tags.includes(val)) { tags.push(val); render(); }
-      inp.value = '';
+      commit();
     } else if (e.key === 'Backspace' && !inp.value && tags.length) {
       tags.pop(); render();
     }
@@ -854,13 +868,13 @@ function initTags(wrapperId, initial=[]) {
   render();
 
   return {
-    get: () => tags,
+    get: () => { commit(); return tags; },   // include text typed without pressing Enter
     set: (arr) => { tags = [...arr]; render(); }
   };
 }
 
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
 const tagWfh     = initTags('tags-wfh');
@@ -894,7 +908,18 @@ $('btn-enabled').addEventListener('change', () => {
   $('btn-config-fields').style.display = $('btn-enabled').checked ? '' : 'none';
 });
 
+// A slider silently clamps to its range, and Save would then store the clamped
+// value — so widen the range to fit whatever is already configured.
+function setRange(id, val) {
+  const el = $(id);
+  el.min = Math.min(+el.min, val);
+  el.max = Math.max(+el.max, val);
+  el.value = val;
+  el.dispatchEvent(new Event('input'));
+}
+
 let _cfg = {};
+let _loaded = false;   // the form is only safe to save once it shows the real settings
 
 // Secret fields come back from /api/config masked with this sentinel. Show the
 // field blank with a "saved" hint; an empty saved field sends the sentinel back
@@ -922,8 +947,11 @@ function secretValue(id) {
 async function loadConfig() {
   try {
     const r = await fetch('/api/config');
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok) throw new Error('server error ' + r.status);
     _cfg = await r.json();
     populateForm(_cfg);
+    _loaded = true;
     updateStatus(_cfg);
   } catch(e) {
     toast('Failed to load config: ' + e.message, 'error');
@@ -935,11 +963,9 @@ function populateForm(cfg) {
   $('loc-lon').value = cfg.location?.lon || '';
   const tzSel = $('loc-tz');
   const tz = cfg.location?.timezone || 'America/New_York';
-  [...tzSel.options].forEach(o => { if(o.value === tz) o.selected = true; });
-  if(![...tzSel.options].some(o=>o.selected)) {
-    const opt = new Option(tz, tz, true, true);
-    tzSel.add(opt);
-  }
+  // Checking .selected isn't enough: a select always has something selected
+  if (![...tzSel.options].some(o => o.value === tz)) tzSel.add(new Option(tz, tz));
+  tzSel.value = tz;
 
   $('addr-home').value    = cfg.addresses?.home    || '';
   $('addr-work').value    = cfg.addresses?.work    || '';
@@ -960,8 +986,9 @@ function populateForm(cfg) {
   $('disp-height').value   = cfg.display?.height   || 320;
   $('disp-fb').value       = cfg.display?.framebuffer || '/dev/fb1';
   $('disp-rotation').value = String(cfg.display?.rotation ?? 0);
-  $('disp-dwell').value    = cfg.display?.page_dwell_s || 8;
-  $('disp-dwell-val').textContent = `${$('disp-dwell').value}s`;
+  $('touch-flip-x').checked = !!cfg.touch?.flip_x;
+  $('touch-flip-y').checked = !!cfg.touch?.flip_y;
+  setRange('disp-dwell', cfg.display?.page_dwell_s || 8);
   $('disp-weather-bg').checked = cfg.display?.weather_bg !== false;
 
   const btnEnabled = cfg.buttons?.enabled !== false;
@@ -973,12 +1000,9 @@ function populateForm(cfg) {
 
   $('font-path').value = cfg.fonts?.path || '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf';
 
-  $('int-weather').value  = cfg.weather?.update_interval_s  || 600;
-  $('int-commute').value  = cfg.commute?.update_interval_s  || 300;
-  $('int-calendar').value = Math.max(300, cfg.calendar?.update_interval_s || 600);
-  ['int-weather','int-commute','int-calendar'].forEach(id => {
-    document.getElementById(id).dispatchEvent(new Event('input'));
-  });
+  setRange('int-weather',  cfg.weather?.update_interval_s  || 600);
+  setRange('int-commute',  cfg.commute?.update_interval_s  || 300);
+  setRange('int-calendar', Math.max(300, cfg.calendar?.update_interval_s || 600));
 
   $('ci-start-h').value = cfg.custom_images?.display_start_h ?? 0;
   $('ci-end-h').value   = cfg.custom_images?.display_end_h   ?? 23;
@@ -1060,6 +1084,10 @@ function collectForm() {
       advance_gpio:  +$('btn-advance-gpio').value,
       pull_up:       $('btn-pull-up').value === 'true',
     },
+    touch: {
+      flip_x: $('touch-flip-x').checked,
+      flip_y: $('touch-flip-y').checked,
+    },
     fonts:   { path: $('font-path').value.trim() },
     weather: { update_interval_s: +$('int-weather').value },
     commute: {
@@ -1087,6 +1115,12 @@ function collectForm() {
 }
 
 $('btn-save').addEventListener('click', async () => {
+  if (!_loaded) {
+    await loadConfig();
+    toast(_loaded ? 'Settings were not loaded yet — check them, then save again'
+                  : 'Not saved: current settings could not be loaded', 'error');
+    return;
+  }
   const partial = collectForm();
   try {
     const r = await fetch('/api/config', {
@@ -1103,6 +1137,8 @@ $('btn-save').addEventListener('click', async () => {
       if (data.complete) {
         setTimeout(() => toast('Display is restarting to apply changes…'), 1200);
       }
+    } else if (r.status === 401) {
+      toast('Not saved: signed out. Sign in from another tab, then save again.', 'error');
     } else {
       toast(data.error || 'Save failed', 'error');
     }
@@ -1230,6 +1266,11 @@ $('btn-upload-image').addEventListener('click', async () => {
     return;
   }
   const file = fileInput.files[0];
+  if (file.size > 7.9 * 1024 * 1024) {
+    statusEl.textContent = 'Image is too large (8 MB maximum).';
+    statusEl.style.color = 'var(--red)';
+    return;
+  }
   const fd = new FormData();
   fd.append('image', file);
   statusEl.textContent = 'Uploading…';

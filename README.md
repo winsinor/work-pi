@@ -810,14 +810,11 @@ to dismiss it.
 
 ### Shutdown
 
-Power off is triggered by a **long-press in the centre of the touch screen**
-while the stats overlay is visible. The display shows "Hold to Power Off" as
-a button in the stats overlay. The sequence:
+While the stats overlay is visible, **hold the red "Hold to Power Off" button**
+(bottom left). The display turns dark red, then shows "Shutting down...".
 
-1. Display turns dark red
-2. "Safe to unplug when screen turns white" appears
-3. Display turns white
-4. `sudo shutdown -h now` is called
+Unplug only once the Pi's green light has stopped blinking. The message stays on
+screen after the Pi has halted, so the screen alone can't tell you when it's safe.
 
 > GPIO-based shutdown was removed to avoid Y-axis inversion issues with the
 > XPT2046 touch controller. Use the touch-based shutdown instead.
@@ -835,10 +832,14 @@ detected automatically from `/dev/input/event*`.
 | **Tap left half** | Previous page |
 | **Long-press centre** | Toggle stats overlay (when not in stats mode) |
 | **Tap anywhere** | Dismiss stats overlay (when in stats mode) |
-| **Long-press anywhere** | Power off (when stats overlay is visible) |
+| **Hold bottom-left button** | Power off (when stats overlay is visible) |
+| **Hold bottom-right button** | Deploy the latest version (when stats overlay is visible) |
+| **Any touch while asleep** | Wake the display |
 
 Touch calibration defaults (`min_x=200, max_x=3900, min_y=200, max_y=3900`) can
 be adjusted in `config.json` under `"touch"` if taps register in the wrong position.
+If taps land on the opposite side, usually after rotating the display 180°, use
+**Setup → Hardware → Touch direction** in the setup UI.
 
 ---
 

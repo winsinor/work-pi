@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 *.pyo
 .env
+config.last-good.json
+config.json.broken
+*.tmp
+.pytest_cache/

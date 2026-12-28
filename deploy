@@ -20,9 +20,29 @@ if [ -f "$INSTALL_DIR/work_layout.json" ]; then
     sudo rsync -a --chown=pi:pi "$INSTALL_DIR/work_layout.json" "$BACKUP_FILE"
 fi
 
+# Run git as the repo's owner. The overlay's Deploy button runs this script as
+# root, and git refuses to touch a repo owned by someone else.
+OWNER="$(stat -c %U "$REPO")"
+as_owner() {
+    if [ "$(id -un)" = "$OWNER" ]; then "$@"; else sudo -H -u "$OWNER" "$@"; fi
+}
+# Earlier versions ran git as root, which leaves files the owner can't replace.
+if [ -n "$(find "$REPO" ! -user "$OWNER" -print -quit)" ]; then
+    sudo chown -R "$OWNER:" "$REPO"
+fi
+
 echo "==> Pulling latest …"
-git fetch origin main
-sudo git reset --hard origin/main
+as_owner git fetch origin main
+# The reset discards anything changed in the repo on this Pi, so keep a copy.
+if ! as_owner git diff --quiet HEAD; then
+    as_owner git diff HEAD | as_owner tee /home/pi/work-pi-local-changes.patch >/dev/null
+    echo "    Local edits saved to /home/pi/work-pi-local-changes.patch"
+fi
+if [ -n "$(as_owner git log --oneline origin/main..HEAD)" ]; then
+    as_owner git branch -f local-backup HEAD
+    echo "    Local commits kept on branch local-backup"
+fi
+as_owner git reset --hard origin/main
 
 echo "==> Syncing to $INSTALL_DIR …"
 # work_layout.json is intentionally excluded — the install dir's copy is the

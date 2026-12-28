@@ -849,4 +849,7 @@ function gridColsRow(label, path, value) {
 
 // ── Start ──────────────────────────────────────────────────────────────────
 
+window.addEventListener("beforeunload", e => {
+  if (state.dirty) { e.preventDefault(); e.returnValue = ""; }
+});
 window.addEventListener("DOMContentLoaded", init);

@@ -74,7 +74,7 @@ if [ "$DRY_RUN" != 1 ] && [ "$(id -u)" -ne 0 ]; then
 fi
 
 echo
-log "work-pi SD-card hardening${DRY_RUN:+ (dry-run)}"
+log "work-pi SD-card hardening"
 [ "$DRY_RUN" = 1 ] && echo "    (dry-run: nothing will be changed)"
 echo
 

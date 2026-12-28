@@ -33,7 +33,9 @@ sudo ln -sf /home/pi/work-pi/deploy /usr/local/bin/deploy && sudo chmod +x /home
 deploy
 ```
 
-`deploy` also auto-backs-up: before pulling, it copies the install dir's `work_layout.json` (any edits made via `/editor/work`) to `work_layout.backup.json` in the repo dir — a local file on the SD card, gitignored, not pushed anywhere — so an incoming update can never lose layout changes made on the Pi. Purely local copy, so it can't fail on git identity or network issues. The forward rsync also excludes `work_layout.json`, and it's only ever seeded into the install dir if missing (first deploy).
+`deploy` also auto-backs-up: before pulling, it copies the install dir's `work_layout.json` (any edits made via `/editor/work`) to `/home/pi/work_layout.backup.json` — a local file on the SD card, not pushed anywhere — so an incoming update can never lose layout changes made on the Pi. Purely local copy, so it can't fail on git identity or network issues. The forward rsync also excludes `work_layout.json`, and it's only ever seeded into the install dir if missing (first deploy).
+
+`deploy` resets the repo to `origin/main`. Local edits in `/home/pi/work-pi` are first saved to `/home/pi/work-pi-local-changes.patch`, and local commits to the branch `local-backup`. Git always runs as the repo's owner, so it also works from the overlay's Deploy button (which runs as root).
 
 > **Note**: `sudo deploy` won't work — sudo's PATH excludes `/usr/local/bin`. Use `deploy` as the `pi` user, or run the full rsync one-liner above.
 
@@ -83,6 +85,8 @@ sudo evtest /dev/input/event4
 | `config.json` | Operational config — **gitignored, never commit** |
 | `work_layout.json` | Visual layout overrides — committed, edited via `/editor/work` |
 | `config.example.json` | Template for config.json |
+| `config.last-good.json` | Written automatically: last `config.json` that parsed. Used if a hand edit breaks the file, so the settings and web password survive (the broken file is kept as `config.json.broken`) — **gitignored** |
+| `tests/` | `python3 -m pytest tests` (needs `pytest`; `gpiozero` optional). No Pi or network needed. Run before every push |
 | `icons/spotify_logo.png` | Official Spotify full logo (not committed — place manually on Pi) |
 
 ## Architecture
@@ -91,15 +95,16 @@ sudo evtest /dev/input/event4
 work_display.py
   ├── _fetch_gate (threading.Event) — cleared while asleep; fetch threads block on it
   ├── _start_fetch_threads()  — weather/commute/calendar/aqi/spotify loops (daemon threads)
-  │     each loop calls _fetch_gate.wait() before every network fetch
-  ├── _start_button_threads() — gpiozero K2/K3 wiring
+  │     each loop calls _fetch_gate.wait() before every network fetch; these threads
+  │     are the only network users — the main loop just reads caches (data.get_*)
+  ├── _start_button_threads() — gpiozero K2/K3 wiring; buttons kept in `_buttons`
   ├── touch.start_touch()     — evdev touch → nav queue or stats toggle
-  ├── _nav_q (Queue[int])     — +1 / -1 from both touch and K3 GPIO
+  ├── _nav_q (Queue[int])     — +1 / -1 change page, 0 = state changed (stats, deploy, power off, wake)
   ├── _ci_files_cache         — custom images glob cached by directory mtime
   └── main loop
         ├── sleep mode: clears _fetch_gate, renders "zzz" screensaver, waits on _nav_q(30s)
-        ├── stats mode: stats_mod.render_stats_rgb565() → fb, wait on _stats_wake(2s)
-        └── page mode:  render_page_rgb565(page, layout) → fb, wait on _nav_q(dwell)
+        ├── stats mode: stats_mod.render_stats_rgb565() → fb, wait on _nav_q(2s)
+        └── page mode:  render_page_rgb565(page, layout) → fb, wait on _nav_q(dwell, or the next minute)
 ```
 
 **Config vs layout separation**: `config.json` (setup screen) = operational settings. `work_layout.json` (layout editor) = visual/positional layout. They don't overlap. `page_dwell_s` lives only in config.
@@ -134,8 +139,10 @@ Enable raw event debug logging: set `"debug": true` in the `"touch"` section of 
 - Activated by **short-press K2** (GPIO23) or **long-press center screen**
 - Shows CPU%, memory, temp, IP, uptime
 - Uses PIL bitmap font (`ImageFont.load_default(size=N)`) — no TrueType, no file I/O
-- Updates every ~2 seconds (`_stats_wake.wait(timeout=2)`)
-- **Tap anywhere to dismiss; long-press the red power-off button (bottom zone) to power off**
+- Updates every ~2 seconds (`_nav_q.get(timeout=2)`)
+- **Tap anywhere to dismiss; long-press the red power-off button (bottom left) to power off, or the blue one (bottom right) to deploy**
+- While asleep, any touch or button only wakes the display — the overlay can't be opened or used unseen
+- After power off, wait for the Pi's green light to stop blinking before unplugging; the screen can't know when the SD card is idle
 - `POWEROFF_Y_FRAC = 0.72` controls where the power-off button is drawn **and** the Y threshold above which a long-press powers off; the shutdown itself runs on the main loop (via `_shutdown_req`), never on the touch thread
 - Fonts loaded once at module level via `_ensure_stats_fonts()` — not recreated each render
 - Layout constants in `stats.py` (`ROW_H`, `LBL_W`, etc.) are tuned for 320×240. If the display size changes, update them manually — the stats overlay is **not** auto-scaled.
@@ -165,7 +172,7 @@ Controls which interface the setup/editor server listens on (`setup_server.start
 - `"all"` (default) → `0.0.0.0` — LAN + Tailscale.
 - `"tailscale"` → the node's Tailscale IP only (via `tailscale ip -4`, or scanning interfaces for the `100.64.0.0/10` CGNAT range). The setup and `/editor/work` pages are then **not** served on the local LAN.
 - `"localhost"` → `127.0.0.1`; `"<ip>"` → explicit address.
-- **Fail-safe**: `tailscale` mode with no Tailscale address found (or a bind error) falls back to `127.0.0.1`, never to LAN-wide `0.0.0.0`.
+- **Fail-safe**: `tailscale` mode with no Tailscale address found (or a bind error) falls back to `127.0.0.1`, never to LAN-wide `0.0.0.0`. It then rechecks every 30s and moves to the wanted address once it exists (Tailscale usually starts after the dashboard).
 - Changing it saves to config and rebinds on the service restart (`POST /api/config` → `config_saved`). Switching to `tailscale` while on LAN drops the current connection — reconnect at the Pi's Tailscale address. `start()` returns the bound IP (concrete bind) for the on-screen setup URL.
 - Layout editor at `/editor/work` — saves to `work_layout.json`
 - **Screenshot of the live display** is on the **Layout tab** — button hits `/api/screenshot`
@@ -188,7 +195,8 @@ These use the `_cfg_err(name, lines)` helper which returns a minimal page dict.
 ```python
 k2 = Button(gpio=23, pull_up=True)
 k3 = Button(gpio=24, pull_up=True)
-k2.when_pressed = lambda: toggle_stats_fn()  # short press = stats toggle
+_buttons[:] = [k2, k3]              # must stay referenced — gpiozero closes a Button once it's garbage-collected
+k2.when_pressed = _k2_pressed       # short press = stats toggle, with 0.25s debounce
 # k3 handled in _k3_loop thread via k3.wait_for_press() → _nav_q.put(+1)
 ```
 
@@ -377,16 +385,21 @@ Idempotent, backs up every edited file to `<file>.harden.bak`, supports `--dry-r
 - To manually fix: `sudo timedatectl set-timezone America/New_York` (or the correct zone).
 
 **Calendar / ICS:**
-- Outlook exports all-day events as midnight-to-midnight datetimes instead of bare `date` objects. `fetch_work_state` detects these by checking `sv.hour == 0 and sv.minute == 0` after timezone conversion.
-- `recurring_ical_events.of(cal).between(start, end)` is passed naive datetimes from `local_now()` — these represent local time in the configured timezone.
+- `fetch_calendar()` downloads and parses once per interval; the calendar page and the work state (WFH/OOO/…) both read that result. Work state is recomputed on every build, so it rolls over at midnight even offline.
+- `recurring_ical_events.of(cal).between(start, end)` **must be given timezone-aware datetimes**. With naive ones it compares each event's wall clock in the organiser's timezone, and meetings organised further west disappear before they start.
+- Outlook writes all-day events as bare dates, as midnight-to-midnight datetimes, or as midnight-to-midnight in another timezone. `_event_span()` treats all three as the calendar day they name.
+- Cancelled meetings may still say `STATUS:CONFIRMED`; the "Canceled:" title prefix is checked too.
+- Keywords match at the start of a word, so "pto" doesn't match "laptop" but "travel" matches "Traveling".
+- Unreadable events are skipped and logged, never allowed to hide the rest. A failed download shows "Calendar unavailable", never "No upcoming events".
 - `icalendar>=6.1.0` is required. On Debian Bullseye/Bookworm, `pip install` may need `--break-system-packages` or use a venv if SSL errors occur.
-- Fetch window is `now → now + 7 days` — wide enough to show next upcoming events on the empty-state calendar page.
+- The calendar page looks 7 days ahead; all-day events are read 60 days ahead to work out the return date.
 
 **Data fetching:**
 - All fetchers retry on a 30-second backoff after any failure.
 - Fetch threads are daemon threads — they die with the main process.
 - Fetch threads block on `_fetch_gate` (threading.Event) while the display is in true sleep mode.
-- Spotify thread also invalidates `store.display.fetched_at = 0` on each update so the page appears/disappears promptly.
+- Spotify thread also invalidates `store.display.fetched_at = 0` when the track changes so the page appears/disappears promptly. If Spotify can't be reached for a minute, the page is hidden.
+- Error logs go through `_describe()`, which strips URLs — they contain the private calendar link and API keys.
 
 **Git on Pi (service runs as root):**
 - If git push/pull fails with "insufficient permission for adding object to repository", root owns `.git/objects`: `sudo chown -R pi:pi /home/pi/work-pi/.git`
@@ -405,4 +418,4 @@ Idempotent, backs up every edited file to `<file>.harden.bak`, supports `--dry-r
 
 ## Touch calibration
 
-Default calibration (`min_x=200, max_x=3900, min_y=200, max_y=3900`) may not be perfectly aligned for this screen — adjust via the `"touch"` section in `config.json` if taps register in the wrong position.
+Default calibration (`min_x=200, max_x=3900, min_y=200, max_y=3900`) may not be perfectly aligned for this screen — adjust via the `"touch"` section in `config.json` if taps register in the wrong position. If taps land on the opposite side (typical after rotating 180°), use **Setup → Hardware → Touch direction**.

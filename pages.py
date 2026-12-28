@@ -1,8 +1,8 @@
 """Page builders — assemble page dicts for the renderer."""
 from __future__ import annotations
 
+import math
 import socket
-import time
 from datetime import datetime, timedelta
 
 from data import (
@@ -19,7 +19,7 @@ from render import get_raw_layout
 # ── Individual page builders ─────────────────────────────────────────────────
 
 def build_clock_page(tz: str | None = None) -> dict:
-    now = local_now({"location": {"timezone": tz}}) if tz else datetime.now()
+    now = local_now({"location": {"timezone": tz}})
     return {
         "_name": "clock",
         "title": "Clock",
@@ -33,7 +33,26 @@ def build_clock_page(tz: str | None = None) -> dict:
 
 def _cfg_err(name: str, lines: list[dict]) -> dict:
     """Return a minimal error page for a feature that isn't configured."""
-    return {"_name": name, "title": name.title(), "lines": lines}
+    # "notice" → automatic positions, not the ones saved for the page's normal lines
+    return {"_name": name, "title": name.title(), "lines": lines, "notice": True}
+
+
+def _waiting_page(name: str, what: str, error: str | None, hint: str) -> dict:
+    """Page for a source with no data yet: still loading, or failing.
+
+    Never let a failure look like an empty result ("no events today").
+    """
+    if error is None:
+        return _cfg_err(name, [{"text": f"Loading {what}...", "size": 2, "color": "darkgrey"}])
+    return _cfg_err(name, [
+        {"text": f"{what.title()} unavailable", "size": 2, "color": "red"},
+        {"text": hint, "size": 1, "color": "darkgrey"},
+    ])
+
+
+def _deg(value) -> str:
+    """Whole degrees; "--" when missing. round() also avoids printing "-0"."""
+    return "--" if value is None else str(round(value))
 
 
 def build_weather_page(store: DataStore) -> dict:
@@ -47,11 +66,8 @@ def build_weather_page(store: DataStore) -> dict:
 
     weather = get_weather(store)
     if not weather:
-        # Fetch has never succeeded — show an error instead of fabricated 0°F data
-        return _cfg_err("forecast", [
-            {"text": "Weather unavailable", "size": 2, "color": "red"},
-            {"text": "Check network connection", "size": 1, "color": "darkgrey"},
-        ])
+        return _waiting_page("forecast", "weather", store.weather.error,
+                             "Check network connection")
     aqi     = get_aqi(store)
     lines: list[dict] = []
 
@@ -61,13 +77,13 @@ def build_weather_page(store: DataStore) -> dict:
     now    = local_now(store.cfg)
 
     # Open-Meteo returns null for values it can't provide — guard every field
-    temp    = cur.get("temperature_2m") or 0
-    wmo     = cur.get("weather_code") or 0
+    temp    = cur.get("temperature_2m")
+    wmo     = cur.get("weather_code")
     cur_hum = cur.get("relative_humidity_2m") or 0
     cur_ws  = cur.get("wind_speed_10m") or 0
     cur_wd  = cur.get("wind_direction_10m") or 0
-    hi   = (daily.get("temperature_2m_max") or [0])[0] or 0
-    lo   = (daily.get("temperature_2m_min") or [0])[0] or 0
+    hi   = (daily.get("temperature_2m_max") or [None])[0]
+    lo   = (daily.get("temperature_2m_min") or [None])[0]
 
     htimes    = hourly.get("time", [])
     htemps    = hourly.get("temperature_2m", [])
@@ -81,11 +97,11 @@ def build_weather_page(store: DataStore) -> dict:
         if i is not None and i < len(hprec):
             pop = max(pop, int(hprec[i] or 0))
 
-    lines.append({"text": f"{temp:.0f}°F", "size": 3, "color": "white"})
-    desc = WMO_DESC.get(wmo, "")
-    if desc:
-        lines.append({"text": desc, "size": 1, "color": "white", "left_align": True})
-    lines.append({"text": f"Hi {hi:.0f}°  Lo {lo:.0f}°", "size": 1, "color": "cyan", "left_align": True})
+    # Positions in the layout are by line index, so every line is always present —
+    # skipping one would shift all the lines after it.
+    lines.append({"text": f"{_deg(temp)}°F", "size": 3, "color": "white"})
+    lines.append({"text": WMO_DESC.get(wmo, ""), "size": 1, "color": "white", "left_align": True})
+    lines.append({"text": f"Hi {_deg(hi)}°  Lo {_deg(lo)}°", "size": 1, "color": "cyan", "left_align": True})
     rain_color = "cyan" if pop >= 60 else ("yellow" if pop >= 40 else "white")
     lines.append({"text": f"{pop}% chance of rain", "size": 1, "color": rain_color, "left_align": True})
     lines.append({"text": f"Hum: {cur_hum:.0f}%", "size": 0, "color": "cyan", "left_align": True})
@@ -110,13 +126,13 @@ def build_weather_page(store: DataStore) -> dict:
         idx = time_idx.get(target.strftime("%Y-%m-%dT%H:%M"))
         if idx is None:
             continue
-        tp = (htemps[idx] if idx < len(htemps) else 0) or 0
+        tp = htemps[idx] if idx < len(htemps) else None
         pp = int(hprec[idx] or 0) if idx < len(hprec) else 0
         label = target.strftime("%-I%p").lower()
         rain_color = ("cyan"   if pp >= 60 else
                       "yellow" if pp >= 40 else
                       "white"  if pp >= 20 else "darkgrey")
-        grid.append({"label": label, "temp": f"{tp:.0f}°",
+        grid.append({"label": label, "temp": f"{_deg(tp)}°",
                      "rain": f"{pp}%", "rain_color": rain_color})
 
     page = {
@@ -135,9 +151,9 @@ def build_weather_page(store: DataStore) -> dict:
 
 def build_commute_page(store: DataStore) -> dict | None:
     cfg = store.cfg
-    tomtom = (cfg.get("api_keys") or {}).get("tomtom", "").strip()
-    home   = (cfg.get("addresses") or {}).get("home", "").strip()
-    work   = (cfg.get("addresses") or {}).get("work", "").strip()
+    tomtom = ((cfg.get("api_keys") or {}).get("tomtom") or "").strip()
+    home   = ((cfg.get("addresses") or {}).get("home") or "").strip()
+    work   = ((cfg.get("addresses") or {}).get("work") or "").strip()
     if not tomtom or not home or not work:
         if not in_commute_window(cfg):
             return None
@@ -167,12 +183,13 @@ def build_commute_page(store: DataStore) -> dict | None:
         lines.append({"text": label,    "size": 1, "color": "white"})
         lines.append({"text": duration, "size": 2, "color": color})
         dc = "red" if delay >= 600 else "yellow"
+        # Always three lines per route — layout positions are by index.
         if delay >= 120:
             delay_str = f"+{round(delay / 60)} min"
             if route.get("cause"):
                 delay_str += f" ({route['cause']})"
             lines.append({"text": delay_str, "size": 0, "color": dc})
-        elif via:
+        else:
             lines.append({"text": via, "size": 0, "color": "darkgrey"})
     if not lines:
         return None
@@ -188,74 +205,85 @@ def build_commute_page(store: DataStore) -> dict | None:
     return page
 
 
+# Once started, meetings at least this long (focus blocks, conferences) are
+# background: shown when nothing else is on, but never hiding a normal meeting.
+_BACKGROUND_EVENT_S = 4 * 3600
+
+
+def _event_time_text(ev: dict, now: datetime) -> str:
+    start, end = ev["start"], ev["end"]
+    if ev.get("all_day"):
+        last_day = (end - timedelta(days=1)).date()   # end is exclusive
+        if start <= now and last_day > now.date():
+            return f"Through {last_day.strftime('%a %b %-d')}"
+        return "All day"
+    if end.date() != start.date() and end - start >= timedelta(hours=24):
+        return f"{start.strftime('%a %-I:%M %p')} - {end.strftime('%a %-I:%M %p')}"
+    return f"{start.strftime('%-I:%M')} - {end.strftime('%-I:%M %p')}"
+
+
+def _pick_events(events: list[dict], now: datetime) -> tuple[dict | None, dict | None]:
+    """Choose (main event, following event) for the calendar page.
+
+    A meeting in progress stays until it ends; if several overlap, the one that
+    started last wins. All-day events, and very long ones once they have started,
+    only show when there is no ordinary meeting left today.
+    """
+    foreground, background = [], []
+    for ev in events:
+        start, end = ev["start"], ev["end"]
+        soon = (start - now).total_seconds() <= 3600   # catches just-after-midnight meetings
+        if end <= now and start < now or not (start.date() <= now.date() or soon):
+            continue
+        is_bg = ev.get("all_day") or (
+            start <= now and (end - start).total_seconds() >= _BACKGROUND_EVENT_S)
+        (background if is_bg else foreground).append(ev)
+
+    for group in (foreground, background):
+        ongoing = [e for e in group if e["start"] <= now]
+        future  = [e for e in group if e["start"] > now]
+        queue   = sorted(ongoing, key=lambda e: e["start"], reverse=True)[:1] + future
+        if queue:
+            return queue[0], (queue[1] if len(queue) > 1 else None)
+    return None, None
+
+
 def build_calendar_page(store: DataStore) -> dict | None:
-    ics_url = (store.cfg.get("calendar") or {}).get("ics_url", "").strip()
+    ics_url = ((store.cfg.get("calendar") or {}).get("ics_url") or "").strip()
     if not ics_url:
         return _cfg_err("calendar_empty", [
             {"text": "No calendar URL", "size": 2, "color": "red"},
             {"text": "Add .ics URL in setup", "size": 1, "color": "darkgrey"},
         ])
+    if store.calendar.get() is None:
+        return _waiting_page("calendar_empty", "calendar", store.calendar.error,
+                             store.calendar.error or "")
 
-    events = get_ics_events(store)
     now    = local_now(store.cfg)
-    today  = now.date()
+    events = [{**ev, "start": datetime.fromisoformat(ev["start_iso"]),
+               "end": datetime.fromisoformat(ev["end_iso"])} for ev in get_ics_events(store)]
+    nxt, following = _pick_events(events, now)
 
-    upcoming = []
-    for ev in events:
-        try:
-            start = datetime.fromisoformat(ev["start_iso"])
-            end   = datetime.fromisoformat(ev["end_iso"])
-            mins  = int((start - now).total_seconds() / 60)
-            # Keep event visible until it ends, not just 30 min after it starts.
-            if end > now and (mins <= 0 or start.date() == today):
-                upcoming.append({**ev, "minutes_until": mins})
-        except Exception:
-            pass
-
-    if not upcoming:
+    if nxt is None:
         lines: list[dict] = [
             {"text": "No upcoming", "size": 1, "color": "white"},
             {"text": "events today", "size": 1, "color": "white"},
         ]
-        # Find next 1-2 events from any future day (up to 7 days out)
-        future = []
-        for ev in events:
-            try:
-                s = datetime.fromisoformat(ev["start_iso"])
-                e = datetime.fromisoformat(ev["end_iso"])
-                # All-day: include if still ongoing (e > now). Timed: only if not yet started.
-                if ev.get("all_day") and e > now or not ev.get("all_day") and s > now:
-                    future.append(ev)
-            except Exception:
-                pass
-        for i, ev in enumerate(future[:2]):
-            try:
-                s     = datetime.fromisoformat(ev["start_iso"])
-                e     = datetime.fromisoformat(ev["end_iso"])
-                title = ev.get("title", "Event")
-                label = "Next" if i == 0 else "Then"
-                if ev.get("all_day"):
-                    if s <= now:
-                        # Ongoing multi-day event — show last day (DTEND is exclusive)
-                        last_day = (e - timedelta(days=1)).strftime('%a.')
-                        time_str = f"Through {last_day}"
-                    else:
-                        time_str = f"{s.strftime('%a.')} All day"
-                else:
-                    time_str = f"{s.strftime('%a. %-I:%M')} - {e.strftime('%-I:%M %p')}"
-                lines.append({"text": f"{label}: {title}", "color": "white"})
-                lines.append({"text": time_str, "size": 1, "color": "white"})
-            except Exception:
-                pass
+        # Next 1-2 events from any future day (up to 7 days out)
+        future = [ev for ev in events if ev["start"] > now]
+        for label, ev in zip(("Next", "Then"), future):
+            lines.append({"text": f"{label}: {ev['title']}", "color": "white"})
+            lines.append({"text": f"{ev['start'].strftime('%a.')} {_event_time_text(ev, now)}",
+                          "size": 1, "color": "white"})
         page = {"_name": "calendar_empty", "title": "Calendar", "lines": lines}
-        if store.ics_events.stale():
+        if store.calendar.stale():
             page["stale"] = True
         return page
 
-    nxt  = upcoming[0]
-    mins = nxt["minutes_until"]
-
-    if mins < 0:
+    # Round up so the countdown agrees with the clock page: at 9:55:10 a
+    # 10:00 meeting is "in 5 min", and "Now" appears exactly at 10:00.
+    mins = max(0, math.ceil((nxt["start"] - now).total_seconds() / 60))
+    if mins == 0:
         countdown, cc = "Now", "cyan"
     elif mins < 10:
         countdown, cc = f"in {mins} min", "red"
@@ -265,36 +293,21 @@ def build_calendar_page(store: DataStore) -> dict | None:
         h, m = divmod(mins, 60)
         countdown, cc = (f"in {h}h {m}m" if m else f"in {h}h"), "green"
 
-    lines: list[dict] = [
-        {"text": nxt.get("title", "Meeting"), "color": "white", "wrap": True},
+    page = {"_name": "calendar", "title": "Calendar", "lines": [
+        {"text": nxt["title"], "color": "white", "wrap": True},
         {"text": countdown, "size": 3, "color": cc},
-    ]
-    try:
-        if nxt.get("all_day"):
-            lines.append({"text": "All day", "size": 1, "color": "white"})
-        else:
-            start = datetime.fromisoformat(nxt["start_iso"])
-            end   = datetime.fromisoformat(nxt["end_iso"])
-            lines.append({"text": f"{start.strftime('%-I:%M')} - {end.strftime('%-I:%M %p')}",
-                          "size": 1, "color": "white"})
-    except Exception:
-        pass
-
-    loc = nxt.get("location", "").strip()
-    lines.append({"text": loc, "size": 0, "color": "white"})
-
-    if len(upcoming) > 1:
-        t2 = upcoming[1].get("title", "")
-        lines.append({"text": f"Then: {t2}", "color": "white"})
-    else:
-        lines.append({"text": "nothing after this event", "color": "white"})
-
-    page = {"_name": "calendar", "title": "Calendar", "lines": lines}
-    if store.ics_events.stale():
+        {"text": _event_time_text(nxt, now), "size": 1, "color": "white"},
+        {"text": nxt.get("location", ""), "size": 0, "color": "white"},
+        {"text": f"Then: {following['title']}" if following else "nothing after this event",
+         "color": "white"},
+    ]}
+    if store.calendar.stale():
         page["stale"] = True
     if _bg_enabled(store.cfg):
         # Calm ≥90 min out, warming to amber then red as the next event nears.
-        page["bg_vignette"] = _ramp((_CALM_VIG, _WARM_VIG, _HOT_VIG), (90 - mins) / 90)
+        # An all-day event isn't urgent, so it stays calm.
+        urgency = 0.0 if nxt.get("all_day") else (90 - mins) / 90
+        page["bg_vignette"] = _ramp((_CALM_VIG, _WARM_VIG, _HOT_VIG), urgency)
     return page
 
 
@@ -373,8 +386,20 @@ def build_shutdown_page() -> dict:
         "_name": "shutdown",
         "title": "Shutting Down",
         "lines": [
-            {"text": "Safe to unplug", "size": 2, "color": "white"},
-            {"text": "when screen turns white", "size": 1, "color": "white"},
+            {"text": "Shutting down...", "size": 2, "color": "white"},
+            {"text": "Unplug once the green light", "size": 1, "color": "white"},
+            {"text": "has stopped blinking", "size": 1, "color": "white"},
+        ],
+    }
+
+
+def build_deploy_failed_page() -> dict:
+    return {
+        "_name": "loading",
+        "title": "Deploy failed",
+        "lines": [
+            {"text": "Deploy failed", "size": 2, "color": "red"},
+            {"text": "See: journalctl -u work-dashboard", "size": 1, "color": "white"},
         ],
     }
 
@@ -502,9 +527,12 @@ def build_spotify_page(store: DataStore) -> dict | None:
 def build_display(store: DataStore) -> dict:
     state, return_date, event_title, event_location = get_work_state(store)
 
-    layout_pages = get_raw_layout().get("pages", {})
+    layout_pages = get_raw_layout().get("pages") or {}
 
     def _enabled(name: str) -> bool:
+        # The editor has one Calendar switch, so it governs the empty view too.
+        if name == "calendar_empty" and not _enabled("calendar"):
+            return False
         return (layout_pages.get(name) or {}).get("enabled", True)
 
     # One sky-driven gradient shared by every page this cycle (None = disabled).
@@ -534,7 +562,7 @@ def build_display(store: DataStore) -> dict:
         ret_str = return_date.strftime("%a %b %-d") if return_date else ""
         lines = [{"text": "Traveling for Work", "size": 3, "color": "white"}]
         if event_location:
-            lines.append({"text": f"({event_location})", "size": 2, "color": "cyan"})
+            lines.append({"text": f"({event_location})", "size": 2, "color": "cyan", "wrap": True})
         if ret_str:
             lines.append({"text": f"Returning {ret_str}", "size": 1, "color": "white"})
         return {"pages": [{"_name": "travel", "title": "Traveling for Work", "lines": lines}], "display_mode": "TRAVEL"}
@@ -542,10 +570,10 @@ def build_display(store: DataStore) -> dict:
     if state == "HOLIDAY" and _enabled("holiday"):
         title_text = event_title or "Holiday"
         return {"pages": [{"_name": "holiday", "title": "Holiday", "lines": [
-            {"text": title_text, "size": 3, "color": "white"},
+            {"text": title_text, "size": 3, "color": "white", "wrap": True},
         ]}], "display_mode": "HOLIDAY"}
 
-    tz = store.cfg.get("location", {}).get("timezone")
+    tz = (store.cfg.get("location") or {}).get("timezone")
 
     pages = []
     if _enabled("clock"):

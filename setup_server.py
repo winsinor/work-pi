@@ -1,23 +1,27 @@
 """Embedded HTTP server for web-based configuration and WiFi management."""
 from __future__ import annotations
 
+import base64
 import copy
 import email.parser
 import hashlib
 import hmac
+import html
 import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config as cfg_module
 
@@ -31,6 +35,9 @@ _LAYOUT_FILE = os.path.join(_BASE, "work_layout.json")
 
 # Event signalled when user saves a valid config via the web UI
 config_saved = threading.Event()
+
+# Requests run in parallel, so every load → change → save of config.json holds this.
+_config_lock = threading.RLock()
 
 # Secret fields are masked in GET /api/config responses (the server binds to the
 # LAN with no auth). When the client posts the sentinel back, it means the user
@@ -142,23 +149,21 @@ def _session_max_age(cfg: dict) -> int:
     return int((cfg.get("auth") or {}).get("session_days") or 7) * 86400
 
 
-def _login_allowed(ip: str) -> bool:
+def _login_attempt(ip: str) -> bool:
+    """Count a login attempt; False if this address has used up its allowance.
+
+    Counted before the password is checked, so parallel requests can't all slip
+    in under the limit. A successful login clears the count.
+    """
     now = time.time()
     with _login_lock:
         rec = _login_fails.get(ip)
         if not rec or now - rec[1] > _LOGIN_WINDOW:
-            return True
-        return rec[0] < _LOGIN_MAX
-
-
-def _login_record_fail(ip: str) -> None:
-    now = time.time()
-    with _login_lock:
-        rec = _login_fails.get(ip)
-        if not rec or now - rec[1] > _LOGIN_WINDOW:
-            _login_fails[ip] = [1, now]
-        else:
-            rec[0] += 1
+            rec = _login_fails[ip] = [0, now]
+        if rec[0] >= _LOGIN_MAX:
+            return False
+        rec[0] += 1
+        return True
 
 
 def _login_reset(ip: str) -> None:
@@ -257,7 +262,7 @@ def _tailscale_ip() -> str | None:
     return None
 
 
-def _resolve_bind(mode: str) -> tuple:
+def _resolve_bind(mode: str, quiet: bool = False) -> tuple:
     """Map a setup_bind setting to (host, human_description).
 
     'all'       → 0.0.0.0   (LAN + Tailscale + everything; original behaviour)
@@ -277,8 +282,9 @@ def _resolve_bind(mode: str) -> tuple:
         ip = _tailscale_ip()
         if ip:
             return ip, f"Tailscale only ({ip})"
-        print("[setup] WARNING: setup_bind=tailscale but no Tailscale IP found; "
-              "binding to localhost to avoid exposing the LAN.")
+        if not quiet:
+            print("[setup] WARNING: setup_bind=tailscale but no Tailscale IP found yet; "
+                  "using localhost until there is one.")
         return "127.0.0.1", "Tailscale unavailable — localhost only"
     return mode, f"custom address ({mode})"
 
@@ -299,6 +305,11 @@ def _remove_unmanaged_override():
         print(f"[setup] could not remove unmanaged override: {exc}")
 
 
+def _nmcli_fields(line: str) -> list[str]:
+    """Split a line of `nmcli -t` output; ':' inside a value is escaped as '\\:'."""
+    return [re.sub(r"\\(.)", r"\1", f) for f in re.split(r"(?<!\\):", line)]
+
+
 def _wifi_scan() -> list[dict]:
     """Return available WiFi networks via nmcli."""
     try:
@@ -309,7 +320,7 @@ def _wifi_scan() -> list[dict]:
         networks = []
         seen = set()
         for line in result.stdout.splitlines():
-            parts = line.split(":")
+            parts = _nmcli_fields(line)
             if len(parts) >= 3:
                 ssid     = parts[0].strip()
                 signal   = parts[1].strip()
@@ -349,8 +360,8 @@ def _wifi_status() -> dict:
             capture_output=True, text=True, timeout=5,
         )
         for line in result.stdout.splitlines():
-            parts = line.split(":", 1)
-            if len(parts) == 2 and parts[0] == "yes" and parts[1].strip():
+            parts = _nmcli_fields(line)
+            if len(parts) >= 2 and parts[0] == "yes" and parts[1].strip():
                 return {"status": "connected", "ssid": parts[1].strip()}
         return {"status": "disconnected"}
     except Exception as exc:
@@ -494,15 +505,10 @@ _DEMO_PAGES: dict = {
 def _render_preview(page_name: str, posted_layout: dict,
                     icon: str | None, scale: int) -> tuple:
     """Build a demo page dict, render with PIL, return (PNG bytes, line_centers)."""
-    from render import render_page_pil, LAYOUT_DEFAULTS
+    from render import apply_layout_overrides, render_page_pil
     from PIL import Image
 
-    layout = copy.deepcopy(LAYOUT_DEFAULTS)
-    for k, v in posted_layout.items():
-        if isinstance(v, dict) and k in layout and isinstance(layout[k], dict):
-            layout[k].update(v)
-        else:
-            layout[k] = v
+    layout = apply_layout_overrides(posted_layout)
 
     try:
         cfg = cfg_module.load()
@@ -532,9 +538,42 @@ def _render_preview(page_name: str, posted_layout: dict,
     return buf.getvalue(), info.get("line_centers")
 
 
+# ── Spotify OAuth ───────────────────────────────────────────────────────────────────
+
+def _spotify_redirect_uri(cfg: dict) -> str:
+    # Must be the loopback literal: Spotify only allows plain HTTP for 127.0.0.1.
+    return f"http://127.0.0.1:{cfg.get('setup_port', 8080)}/spotify/callback"
+
+
+def _spotify_exchange_code(code: str) -> None:
+    """Swap an authorization code for a refresh token and save it. Raises on failure."""
+    cfg = cfg_module.load()
+    sp  = cfg["spotify"]
+    creds = base64.b64encode(
+        f"{sp['client_id'].strip()}:{sp['client_secret'].strip()}".encode()).decode()
+    req = urllib.request.Request(
+        "https://accounts.spotify.com/api/token",
+        data=urllib.parse.urlencode({
+            "grant_type":   "authorization_code",
+            "code":         code,
+            "redirect_uri": _spotify_redirect_uri(cfg),
+        }).encode(),
+        headers={"Authorization": f"Basic {creds}",
+                 "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        tokens = json.loads(resp.read())
+    with _config_lock:
+        cfg = cfg_module.load()
+        cfg["spotify"]["refresh_token"] = tokens["refresh_token"]
+        cfg_module.save(cfg)
+
+
 # ── HTTP handler ────────────────────────────────────────────────────────────────────
 
 class SetupHandler(BaseHTTPRequestHandler):
+    timeout = 30   # drop connections that go quiet (browsers open spare ones)
 
     def log_message(self, fmt, *args):
         print(f"[setup] {self.address_string()} {fmt % args}")
@@ -586,16 +625,16 @@ class SetupHandler(BaseHTTPRequestHandler):
         return (f"{_SESSION_COOKIE}={_make_session_token(cfg)}; HttpOnly; "
                 f"SameSite=Lax; Path=/; Max-Age={_session_max_age(cfg)}")
 
-    def _send_html_str(self, html: str, status: int = 200):
-        body = f"<!doctype html><html><head><meta charset=utf-8><style>body{{font-family:sans-serif;padding:40px;background:#111;color:#eee}}h2{{color:#1db954}}</style></head><body>{html}</body></html>".encode()
+    def _send_html_str(self, content: str, status: int = 200):
+        body = f"<!doctype html><html><head><meta charset=utf-8><style>body{{font-family:sans-serif;padding:40px;background:#111;color:#eee}}h2{{color:#1db954}}</style></head><body>{content}</body></html>".encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_html_str_raw(self, html: str, status: int = 200):
-        body = html.encode()
+    def _send_html_str_raw(self, content: str, status: int = 200):
+        body = content.encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -641,13 +680,13 @@ class SetupHandler(BaseHTTPRequestHandler):
     # could exhaust the Pi's 512 MB of RAM (body is buffered in full).
     _MAX_BODY_BYTES = 8 * 1024 * 1024
 
-    def _read_body(self) -> bytes | None:
+    def _read_body(self, limit: int) -> bytes | None:
         """Read the request body, or send a 413 and return None if oversized."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length > self._MAX_BODY_BYTES:
+        if length > limit:
             self._send_json({"error": "Request body too large"}, 413)
             return None
         return self.rfile.read(length) if length > 0 else b""
@@ -812,33 +851,17 @@ class SetupHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, 500)
 
         elif path == "/work/layout":
-            from render import LAYOUT_DEFAULTS
+            from render import apply_layout_overrides
             try:
                 with open(_LAYOUT_FILE) as f:
-                    saved = json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError):
-                saved = {}
-            merged = copy.deepcopy(LAYOUT_DEFAULTS)
-            for k, v in saved.items():
-                if isinstance(v, dict) and k in merged and isinstance(merged[k], dict):
-                    merged[k].update(v)
-                else:
-                    merged[k] = v
-            # Normalize any line_positions entries that are dicts ({"0":{...}}) back to
-            # arrays ([{...}]). This can happen when the JS editor's setAt creates a new
-            # entry for a page that had no prior positions — it produces {"0":{h:X}}
-            # instead of [{h:X}], which Python then iterates as string keys, not values.
-            lp = merged.get("line_positions", {})
-            for pname, entries in list(lp.items()):
-                if isinstance(entries, dict):
-                    max_i = max((int(k) for k in entries if k.isdigit()), default=-1)
-                    lp[pname] = [entries.get(str(i), {}) for i in range(max_i + 1)]
+                    merged = apply_layout_overrides(json.load(f))
+            except (OSError, ValueError):
+                merged = apply_layout_overrides({})
             self._send_json(merged)
 
         elif path == "/api/spotify/redirect-uri":
             cfg  = cfg_module.load()
-            port = cfg.get("setup_port", 8080)
-            self._send_json({"redirect_uri": f"http://127.0.0.1:{port}/spotify/callback"})
+            self._send_json({"redirect_uri": _spotify_redirect_uri(cfg)})
 
         elif path == "/api/spotify/status":
             cfg = cfg_module.load()
@@ -854,8 +877,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             if not client_id:
                 self._send_json({"error": "client_id not set"}, 400)
                 return
-            port = cfg.get("setup_port", 8080)
-            redirect_uri = f"http://127.0.0.1:{port}/spotify/callback"
+            redirect_uri = _spotify_redirect_uri(cfg)
             params = urllib.parse.urlencode({
                 "client_id":     client_id,
                 "response_type": "code",
@@ -871,39 +893,17 @@ class SetupHandler(BaseHTTPRequestHandler):
             err  = (qs.get("error") or [None])[0]
             if err or not code:
                 self._send_html_str(
-                    f"<h2>Spotify auth failed</h2><p>{err or 'No code'}</p><p>Close this tab and try again.</p>")
+                    f"<h2>Spotify auth failed</h2><p>{html.escape(err or 'No code')}</p><p>Close this tab and try again.</p>")
                 return
-            cfg = cfg_module.load()
-            sp  = cfg.get("spotify") or {}
-            client_id     = sp.get("client_id", "").strip()
-            client_secret = sp.get("client_secret", "").strip()
-            port = cfg.get("setup_port", 8080)
-            redirect_uri = f"http://127.0.0.1:{port}/spotify/callback"
             try:
-                import base64 as _b64
-                creds = _b64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
-                r = urllib.request.Request(
-                    "https://accounts.spotify.com/api/token",
-                    data=urllib.parse.urlencode({
-                        "grant_type":   "authorization_code",
-                        "code":         code,
-                        "redirect_uri": redirect_uri,
-                    }).encode(),
-                    headers={"Authorization": f"Basic {creds}",
-                             "Content-Type": "application/x-www-form-urlencoded"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(r, timeout=10) as resp:
-                    tokens = json.loads(resp.read())
-                cfg.setdefault("spotify", {})["refresh_token"] = tokens["refresh_token"]
-                cfg_module.save(cfg)
+                _spotify_exchange_code(code)
                 self._send_html_str(
                     "<h2 style='color:#1db954'>&#x2713; Spotify connected!</h2>"
                     "<p>Your account is linked. You can close this tab.</p>"
                     "<script>setTimeout(()=>window.close(),2000)</script>")
             except Exception as exc:
                 self._send_html_str(
-                    f"<h2>Token exchange failed</h2><pre>{exc}</pre><p>Close this tab and try again.</p>")
+                    f"<h2>Token exchange failed</h2><pre>{html.escape(str(exc))}</pre><p>Close this tab and try again.</p>")
 
         else:
             self.send_error(404)
@@ -912,17 +912,18 @@ class SetupHandler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if not self._gate(path):
             return
-        body = self._read_body()
+        # Anyone can reach the login endpoint, so don't buffer megabytes for it
+        body = self._read_body(4096 if path in _PUBLIC_PATHS else self._MAX_BODY_BYTES)
         if body is None:   # oversized — 413 already sent
             return
 
         if path == "/api/auth/login":
             ip = self.client_address[0]
-            if not _login_allowed(ip):
+            if not _login_attempt(ip):
                 self._send_json({"error": "Too many attempts"}, 429)
                 return
             try:
-                password = json.loads(body or b"{}").get("password", "")
+                password = str(json.loads(body or b"{}").get("password") or "")
             except (json.JSONDecodeError, AttributeError):
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
@@ -934,7 +935,6 @@ class SetupHandler(BaseHTTPRequestHandler):
                 _login_reset(ip)
                 self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
             else:
-                _login_record_fail(ip)
                 self._send_json({"error": "Incorrect password"}, 401)
             return
 
@@ -947,30 +947,33 @@ class SetupHandler(BaseHTTPRequestHandler):
         elif path == "/api/auth/set-password":
             try:
                 data = json.loads(body or b"{}")
-            except json.JSONDecodeError:
+                if not isinstance(data, dict):
+                    raise ValueError("not an object")
+            except ValueError:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
             new = str(data.get("new", ""))
             current = str(data.get("current", ""))
-            cfg = cfg_module.load()
-            # Changing an existing password requires the current one (a stolen
-            # session alone shouldn't be enough to lock the owner out).
-            if _password_set(cfg) and not _verify_password(cfg, current):
-                self._send_json({"error": "Current password is incorrect"}, 403)
-                return
-            if len(new) < _MIN_PASSWORD_LEN:
-                self._send_json(
-                    {"error": f"Password must be at least {_MIN_PASSWORD_LEN} characters"}, 400)
-                return
-            salt = secrets.token_hex(16)
-            cfg.setdefault("auth", {})
-            cfg["auth"]["salt"] = salt
-            cfg["auth"]["iterations"] = _PBKDF2_ITERS
-            cfg["auth"]["password_hash"] = _hash_password(new, salt, _PBKDF2_ITERS)
-            # Rotate the signing secret so all previously issued sessions are killed.
-            cfg["auth"]["session_secret"] = secrets.token_hex(32)
-            cfg["auth"].setdefault("session_days", 7)
-            cfg_module.save(cfg)
+            with _config_lock:
+                cfg = cfg_module.load()
+                # Changing an existing password requires the current one (a stolen
+                # session alone shouldn't be enough to lock the owner out).
+                if _password_set(cfg) and not _verify_password(cfg, current):
+                    self._send_json({"error": "Current password is incorrect"}, 403)
+                    return
+                if len(new) < _MIN_PASSWORD_LEN:
+                    self._send_json(
+                        {"error": f"Password must be at least {_MIN_PASSWORD_LEN} characters"}, 400)
+                    return
+                salt = secrets.token_hex(16)
+                cfg.setdefault("auth", {})
+                cfg["auth"]["salt"] = salt
+                cfg["auth"]["iterations"] = _PBKDF2_ITERS
+                cfg["auth"]["password_hash"] = _hash_password(new, salt, _PBKDF2_ITERS)
+                # Rotate the signing secret so all previously issued sessions are killed.
+                cfg["auth"]["session_secret"] = secrets.token_hex(32)
+                cfg["auth"].setdefault("session_days", 7)
+                cfg_module.save(cfg)
             # Re-issue a fresh cookie so the caller stays signed in.
             self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
             return
@@ -978,20 +981,21 @@ class SetupHandler(BaseHTTPRequestHandler):
         if path == "/api/config":
             try:
                 incoming = json.loads(body)
-            except json.JSONDecodeError:
+                if not isinstance(incoming, dict):
+                    raise ValueError("not an object")
+            except ValueError:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
 
             incoming.pop("auth", None)   # auth is managed only via /api/auth/*
             _strip_secret_sentinels(incoming)
-            current = cfg_module.load()
-            for k, v in incoming.items():
-                if isinstance(v, dict) and k in current and isinstance(current[k], dict):
-                    current[k].update(v)
-                else:
-                    current[k] = v
-
-            cfg_module.save(current)
+            with _config_lock:
+                problems: list[str] = []
+                current = cfg_module.merge(cfg_module.load(), incoming, problems)
+                if problems:
+                    self._send_json({"error": "Not saved — " + "; ".join(problems)}, 400)
+                    return
+                cfg_module.save(current)
             complete = cfg_module.is_complete(current)
             # Sync Pi system timezone to match configured timezone
             tz_synced = False
@@ -1026,30 +1030,8 @@ class SetupHandler(BaseHTTPRequestHandler):
             if not code:
                 self._send_json({"error": "code required"}, 400)
                 return
-            cfg = cfg_module.load()
-            sp  = cfg.get("spotify") or {}
-            client_id     = sp.get("client_id", "").strip()
-            client_secret = sp.get("client_secret", "").strip()
-            port = cfg.get("setup_port", 8080)
-            redirect_uri = f"http://127.0.0.1:{port}/spotify/callback"
             try:
-                import base64 as _b64
-                creds = _b64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
-                r = urllib.request.Request(
-                    "https://accounts.spotify.com/api/token",
-                    data=urllib.parse.urlencode({
-                        "grant_type":   "authorization_code",
-                        "code":         code,
-                        "redirect_uri": redirect_uri,
-                    }).encode(),
-                    headers={"Authorization": f"Basic {creds}",
-                             "Content-Type": "application/x-www-form-urlencoded"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(r, timeout=10) as resp:
-                    tokens = json.loads(resp.read())
-                cfg.setdefault("spotify", {})["refresh_token"] = tokens["refresh_token"]
-                cfg_module.save(cfg)
+                _spotify_exchange_code(code)
                 self._send_json({"status": "connected"})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, 500)
@@ -1068,10 +1050,11 @@ class SetupHandler(BaseHTTPRequestHandler):
             result = _wifi_connect(ssid, password)
             if result.get("status") == "connected":
                 try:
-                    current = cfg_module.load()
-                    current["wifi"]["ssid"]     = ssid
-                    current["wifi"]["password"] = password
-                    cfg_module.save(current)
+                    with _config_lock:
+                        current = cfg_module.load()
+                        current["wifi"]["ssid"]     = ssid
+                        current["wifi"]["password"] = password
+                        cfg_module.save(current)
                 except Exception:
                     pass
                 _remove_unmanaged_override()
@@ -1094,7 +1077,8 @@ class SetupHandler(BaseHTTPRequestHandler):
                 cd = part.get("Content-Disposition", "")
                 if 'name="image"' in cd or "name=image" in cd:
                     raw_fn = part.get_filename() or ""
-                    file_name = os.path.basename(raw_fn)
+                    # Leading dots would hide the file from the display and the list
+                    file_name = os.path.basename(raw_fn).lstrip(".")
                     file_data = part.get_payload(decode=True)
                     break
             if not file_data or not file_name:
@@ -1104,10 +1088,19 @@ class SetupHandler(BaseHTTPRequestHandler):
             if ext not in _ALLOWED_IMAGE_EXTS:
                 self._send_json({"error": f"Unsupported file type: {ext}"}, 400)
                 return
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(file_data)) as probe:
+                    probe.verify()
+            except Exception:
+                self._send_json({"error": "That file isn't a readable image"}, 400)
+                return
             os.makedirs(_CUSTOM_IMAGES_DIR, exist_ok=True)
-            dest = os.path.join(_CUSTOM_IMAGES_DIR, file_name)
-            with open(dest, "wb") as f:
+            # Write then rename, so the display never picks up half a file
+            fd, tmp = tempfile.mkstemp(dir=_CUSTOM_IMAGES_DIR, suffix=".tmp")
+            with os.fdopen(fd, "wb") as f:
                 f.write(file_data)
+            os.replace(tmp, os.path.join(_CUSTOM_IMAGES_DIR, file_name))
             self._send_json({"status": "saved", "filename": file_name})
 
         elif path == "/api/delete-image":
@@ -1131,8 +1124,10 @@ class SetupHandler(BaseHTTPRequestHandler):
 
         elif path == "/work/layout/save":
             try:
-                data = json.loads(body) if body else {}
-            except json.JSONDecodeError:
+                data = json.loads(body)
+                if not isinstance(data, dict) or not data:
+                    raise ValueError("not a layout")
+            except ValueError:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
             dir_ = os.path.dirname(os.path.abspath(_LAYOUT_FILE))
@@ -1161,7 +1156,10 @@ class SetupHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(
                 self.path.split("?", 1)[1] if "?" in self.path else ""
             )
-            scale = int(qs.get("scale", ["1"])[0])
+            try:
+                scale = max(1, min(4, int(qs.get("scale", ["1"])[0])))
+            except ValueError:
+                scale = 1
             icon_list = qs.get("icon", [])
             icon = icon_list[0] if icon_list else None
             try:
@@ -1198,43 +1196,81 @@ class SetupHandler(BaseHTTPRequestHandler):
 
 # ── Server lifecycle ────────────────────────────────────────────────────────────────
 
-_server: HTTPServer | None = None
+class _SetupServer(ThreadingHTTPServer):
+    daemon_threads      = True
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # HTTPServer.server_bind does a reverse DNS lookup, which can stall
+        # startup for many seconds when the network isn't up yet.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+_server: _SetupServer | None = None
+_bound_host = ""
+_BIND_RETRY_S = 30
+
+
+def _advertised_ip() -> str:
+    # 0.0.0.0 isn't reachable as such, so show the LAN address instead
+    return _get_local_ip() if _bound_host == "0.0.0.0" else _bound_host
+
+
+def _listen(host: str, port: int, desc: str) -> None:
+    global _server, _bound_host
+    server = _SetupServer((host, port), SetupHandler)
+    _server, _bound_host = server, host
+    print(f"[setup] listening on {host}:{port} — {desc}")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def _retry_bind(mode: str, port: int, fallback: _SetupServer) -> None:
+    """Move from the localhost fallback to the wanted address once it exists.
+
+    At boot the dashboard usually starts before Tailscale does.
+    """
+    while _server is fallback:
+        time.sleep(_BIND_RETRY_S)
+        host, desc = _resolve_bind(mode, quiet=True)
+        if host == "127.0.0.1":
+            continue
+        try:
+            _listen(host, port, desc)
+        except OSError:
+            continue
+        fallback.shutdown()
+        fallback.server_close()
+        return
 
 
 def start(port: int) -> str:
     """Start the setup HTTP server in a daemon thread.
 
     Binds according to config `setup_bind` (default 'all'). Returns the address
-    to advertise — the bound IP for a specific bind, else the LAN IP.
+    to advertise — the bound IP for a specific bind, else the LAN IP. Calling it
+    again just returns the current address.
     """
-    global _server
     if _server is not None:
-        return _get_local_ip()
+        return _advertised_ip()
     mode = (cfg_module.load().get("setup_bind") or "all")
     host, desc = _resolve_bind(mode)
-    HTTPServer.allow_reuse_address = True
     try:
-        _server = HTTPServer((host, port), SetupHandler)
+        _listen(host, port, desc)
     except OSError as exc:
         # e.g. the chosen address vanished (Tailscale dropped) — fail safe to
         # localhost rather than the whole LAN.
         print(f"[setup] could not bind {host}:{port} ({exc}); using 127.0.0.1")
-        host, desc = "127.0.0.1", "localhost only (bind fallback)"
-        _server = HTTPServer((host, port), SetupHandler)
-
-    def _run():
-        print(f"[setup] listening on {host}:{port} — {desc}")
-        _server.serve_forever()
-
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
-    # Advertise the actual bound IP when it's a concrete address; for 0.0.0.0
-    # fall back to the routable LAN IP so the on-screen URL is reachable.
-    return host if host not in ("0.0.0.0",) else _get_local_ip()
+        host = "127.0.0.1"
+        _listen(host, port, "localhost only (bind fallback)")
+    if host == "127.0.0.1" and mode.strip().lower() not in ("localhost", "loopback", "127.0.0.1"):
+        threading.Thread(target=_retry_bind, args=(mode, port, _server), daemon=True).start()
+    return _advertised_ip()
 
 
 def stop():
     global _server
     if _server:
         _server.shutdown()
+        _server.server_close()
         _server = None

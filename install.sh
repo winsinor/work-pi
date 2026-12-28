@@ -37,13 +37,17 @@ apt-get update -qq
 apt-get install -y --no-install-recommends \
     python3-pip \
     python3-pil \
-    libatlas-base-dev \
     libopenjp2-7 \
     fonts-freefont-ttf \
     fonts-dejavu-core \
     network-manager \
     librsvg2-bin \
+    rsync \
     git
+
+# Used by pip-installed numpy; dropped from newer Debian releases
+apt-get install -y --no-install-recommends libatlas-base-dev 2>/dev/null \
+    || info "    libatlas not available — not needed on this release"
 
 # libtiff: Bullseye ships libtiff5, Bookworm ships libtiff6
 apt-get install -y --no-install-recommends libtiff6 2>/dev/null \
@@ -101,20 +105,25 @@ for i in 1 2 3 4 5; do
     sleep 2
 done
 
-# shellcheck disable=SC2086
-$PYTHON -m pip install --upgrade pip --quiet
+# Debian 12+ blocks system-wide pip installs unless told otherwise (PEP 668).
+# Older pip versions ignore this variable.
+export PIP_BREAK_SYSTEM_PACKAGES=1
 
-# Helper: try pip install normally, fall back to HTTP index on SSL failure
+# Best effort: Debian's own pip can't always upgrade itself
+$PYTHON -m pip install --upgrade pip --quiet \
+    || info "    pip could not upgrade itself — continuing with the installed version"
+
+FAILED_PACKAGES=()
 pip_install() {
     local pkg="$1"
+    # shellcheck disable=SC2086
     $PYTHON -m pip install $PIP_EXTRA "$pkg" --quiet && return 0
-    info "    Retrying $pkg via HTTP (piwheels SSL issue) …"
-    $PYTHON -m pip install $PIP_EXTRA "$pkg" --quiet \
-        --index-url http://pypi.org/simple/ \
-        --trusted-host pypi.org \
-        --trusted-host files.pythonhosted.org \
-        && return 0
-    red "    FAILED to install $pkg — run:  pip3 install \"$pkg\""
+    info "    Retrying $pkg from pypi.org only (piwheels may be down) …"
+    # shellcheck disable=SC2086
+    PIP_CONFIG_FILE=/dev/null $PYTHON -m pip install $PIP_EXTRA "$pkg" --quiet \
+        --index-url https://pypi.org/simple/ && return 0
+    red "    FAILED to install $pkg"
+    FAILED_PACKAGES+=("$pkg")
 }
 
 # icalendar>=6.1.0 required by recurring-ical-events 3.x
@@ -213,7 +222,12 @@ info "    auto-deploy.timer installed but disabled — run 'deploy' to update, o
 
 # ── done ───────────────────────────────────────────────────────────────────────
 echo ""
-green "==> Installation complete!"
+if [[ ${#FAILED_PACKAGES[@]} -gt 0 ]]; then
+    red "==> Installed, but these Python packages are missing: ${FAILED_PACKAGES[*]}"
+    red "    The dashboard may not start until they are installed. Re-run this installer to retry."
+else
+    green "==> Installation complete!"
+fi
 echo ""
 echo "  Install directory : $INSTALL_DIR"
 echo "  Service           : $SERVICE_NAME"

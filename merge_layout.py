@@ -23,6 +23,17 @@ with open(inst_path) as f:
     inst = json.load(f)
 
 changed = False
+
+# The calendar page gained a location line in the middle. An older four-entry
+# layout ends with the "Then: …" line, so insert rather than append.
+cal_repo = repo.get("line_positions", {}).get("calendar")
+cal_inst = inst.get("line_positions", {}).get("calendar")
+if (isinstance(cal_repo, list) and isinstance(cal_inst, list)
+        and len(cal_repo) == 5 and len(cal_inst) == 4):
+    cal_inst.insert(3, cal_repo[3])
+    changed = True
+    print("  Added the location line to line_positions.calendar")
+
 for section in ("pages", "line_positions"):
     for key, val in repo.get(section, {}).items():
         if key not in inst.get(section, {}):

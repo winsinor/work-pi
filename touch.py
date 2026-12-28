@@ -28,7 +28,7 @@ MAX_MOVE_RAW = 300    # max ADC-unit movement to still count as a tap (~25px on 
 def find_touch_device(cfg: dict | None = None) -> Optional[str]:
     """Return the evdev path for the first touchscreen found."""
     if cfg:
-        override = cfg.get("touch", {}).get("device")
+        override = (cfg.get("touch") or {}).get("device")
         if override and os.path.exists(override):
             return override
 
@@ -63,7 +63,7 @@ def start_touch(
     on_long_press: Callable[[int, int], None],
 ) -> None:
     """Start background touch thread. Calls on_tap(sx,sy) or on_long_press(sx,sy)."""
-    tcfg  = cfg.get("touch", {})
+    tcfg  = cfg.get("touch") or {}
     min_x = tcfg.get("min_x",    200)
     max_x = tcfg.get("max_x",   3900)
     min_y = tcfg.get("min_y",    200)

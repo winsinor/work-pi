@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import math
 import os
 import threading as _threading
@@ -129,6 +130,40 @@ _layout_cache: dict = {
 }
 
 
+def apply_layout_overrides(overrides) -> dict:
+    """Merge a saved or posted layout over LAYOUT_DEFAULTS and return a new dict.
+
+    Also repairs shapes that would otherwise crash the renderer: line_positions
+    saved as {"0": {...}} objects, and null entries.
+    """
+    if not isinstance(overrides, dict):
+        raise ValueError("layout must be a JSON object")
+    merged = copy.deepcopy(LAYOUT_DEFAULTS)
+    for k, v in overrides.items():
+        if k in merged and isinstance(merged[k], dict):
+            if isinstance(v, dict):
+                merged[k].update(copy.deepcopy(v))
+        else:
+            merged[k] = copy.deepcopy(v)
+
+    positions = merged["line_positions"]
+    for name, entries in positions.items():
+        if isinstance(entries, dict):
+            last = max((int(k) for k in entries if k.isdigit()), default=-1)
+            entries = [entries.get(str(i)) for i in range(last + 1)]
+        elif not isinstance(entries, list):
+            entries = []
+        positions[name] = [e if isinstance(e, dict) else {} for e in entries]
+
+    # Layouts saved before the calendar page gained a location line have four
+    # entries, the last being "Then: …". Without this, that line has no position
+    # and is drawn over the countdown.
+    calendar = positions.get("calendar", [])
+    if len(calendar) == 4:
+        calendar.insert(3, copy.deepcopy(LAYOUT_DEFAULTS["line_positions"]["calendar"][3]))
+    return merged
+
+
 def load_layout(font_path: str | None = None,
                 display_w: int | None = None,
                 display_h: int | None = None) -> dict:
@@ -142,7 +177,12 @@ def load_layout(font_path: str | None = None,
     The scaled+font layout is cached separately so repeated calls with the same
     parameters incur no copy overhead.
     """
-    import json
+    with _render_lock:   # the web server can invalidate the cache at any moment
+        return _load_layout_locked(font_path, display_w, display_h)
+
+
+def _load_layout_locked(font_path: str | None, display_w: int | None,
+                        display_h: int | None) -> dict:
     try:
         mtime = os.path.getmtime(_LAYOUT_FILE)
     except OSError:
@@ -152,12 +192,7 @@ def load_layout(font_path: str | None = None,
         try:
             with open(_LAYOUT_FILE) as f:
                 overrides = json.load(f)
-            merged = copy.deepcopy(LAYOUT_DEFAULTS)
-            for k, v in overrides.items():
-                if isinstance(v, dict) and k in merged and isinstance(merged[k], dict):
-                    merged[k].update(v)
-                else:
-                    merged[k] = v
+            merged = apply_layout_overrides(overrides)
             _layout_cache["raw"]   = merged
             _layout_cache["mtime"] = mtime
         except Exception as exc:
@@ -202,7 +237,7 @@ def _scale_layout(layout: dict, sx: float, sy: float, sf: float,
         (h - grid_h) // 2 - 4,       # fit vertically above the grid
         w // 4,                        # at most a quarter of display width
     )
-    ic["radius"] = min(sf_(ic.get("radius")), max_r)
+    ic["radius"] = min(sf_(ic.get("radius") or 0), max_r) if ic.get("radius") else 0
     ic["gap"]    = sx_(ic.get("gap"))
     ic["x"]      = sx_(ic.get("x"))
     ic["y"]      = sy_(ic.get("y"))
@@ -442,6 +477,8 @@ def _load_static_icon(name: str, r: int):
 
 
 def _draw_weather_icon(img, draw, name: str, cx: int, cy: int, r: int):
+    if r < 6:   # size cleared or tiny in the layout editor — treat as hidden
+        return
     static = _load_static_icon(name, r)
     if static is not None:
         iw, ih = static.size
@@ -560,8 +597,13 @@ def _fit_text(draw, text: str, f, pos_h: int, max_w: int, layout: dict):
 
 # ── Overlay renderers ────────────────────────────────────────────────────────────────────
 
+def _aqi_center(layout: dict) -> int:
+    cx = layout["aqi"].get("cx")   # None when set to "auto" in the editor
+    return int(cx) if cx is not None else layout["canvas"]["width"] // 2
+
+
 def _render_aqi_overlay(draw, aqi: dict, layout: dict):
-    cx    = layout["aqi"]["cx"]
+    cx    = _aqi_center(layout)
     y0    = int(layout["aqi"].get("y") or 2)
     val   = str(aqi.get("value", ""))
     color = _pil_color(aqi.get("color", "green"))
@@ -657,7 +699,12 @@ def render_custom_image_page(image_path: str, layout: dict) -> "Image.Image":
     if key not in _custom_image_cache:
         if len(_custom_image_cache) >= 8:
             _custom_image_cache.clear()
-        img = Image.open(image_path).convert("RGB")
+        img = Image.open(image_path)
+        # Let the JPEG decoder shrink large photos while reading — a 12 MP photo
+        # is slow and memory-hungry on the Pi 1. No effect on other formats.
+        side = 2 * max(W, H)
+        img.draft("RGB", (side, side))
+        img = ImageOps.exif_transpose(img).convert("RGB")   # phone photos store rotation as a tag
         _custom_image_cache[key] = ImageOps.fit(img, (W, H), Image.LANCZOS)
     return _custom_image_cache[key]
 
@@ -931,6 +978,12 @@ def _tick_scroll(slot: str, key: str, title_w: int, text_w: int) -> tuple:
     return int(state["offset"]), True
 
 
+def _stop_scroll(slot: str) -> None:
+    """Forget scrolling for a line whose current text fits."""
+    if slot in _scroll_states:
+        _scroll_states[slot] = _make_scroll_slot()
+
+
 def spotify_needs_scroll() -> bool:
     return bool(_scroll_states.get("spotify", {}).get("needs_scroll"))
 
@@ -980,14 +1033,14 @@ def _interpolate_progress(track: str, progress_ms: int, duration_ms: int) -> int
 
 
 def _wrap_title(draw, track: str, TEXT_W: int, layout: dict):
-    """Word-wrap track title to 2 lines, trying 24pt down to 16pt min.
+    """Word-wrap track title to 2 lines, trying 24pt down to 14pt.
 
     Stops as soon as both lines fit without truncation. If no size avoids truncation,
-    accepts it at 16pt.
+    accepts it at 14pt.
     Returns (font, line1, line2, line_height).
     """
     BASE_PT = 24
-    MIN_PT  = 16
+    MIN_PT  = 14
     for pt in range(BASE_PT, MIN_PT - 1, -1):
         f        = _get_font(pt, layout)
         tw, th   = _text_size(draw, track, f)
@@ -1001,7 +1054,7 @@ def _wrap_title(draw, track: str, TEXT_W: int, layout: dict):
             else:
                 break
         if last_fit == 0:
-            return f, _truncate_to_fit(draw, track, f, TEXT_W), "", th
+            continue   # first word is too wide — a smaller size may fit it
         remainder = " ".join(words[last_fit:])
         if _text_size(draw, remainder, f)[0] <= TEXT_W:
             return f, " ".join(words[:last_fit]), remainder, th
@@ -1179,9 +1232,6 @@ def _render_spotify_fast(page: dict, layout: dict) -> "bytes | None":
         CONTENT_Y = HEADER_H + 1
         CONTENT_H = H - CONTENT_Y - BAR_ZONE
         ART_SIZE  = min(CONTENT_H, 150)
-        art_x     = 0
-        TEXT_X    = art_x + ART_SIZE + 8
-        TEXT_W    = W - TEXT_X - EDGE
 
         track   = page.get("track",  "") or ""
         artist  = page.get("artist", "") or ""
@@ -1336,13 +1386,15 @@ def _render_page_pil_locked(page: dict, layout: dict | None = None,
     lines      = list(page.get("lines") or [])
     page_name  = page.get("_name", "")
     positions  = layout.get("line_positions", {}).get(page_name, [])
+    if page.get("notice"):   # error/loading text has nothing to do with the usual lines
+        positions = []
     positions  = [(p if isinstance(p, dict) else {}) for p in positions]  # guard null entries
     # When _out is provided (layout editor), record the center-Y actually used
     # for each line so the editor can freeze auto positions without guessing.
     line_centers = [None] * len(lines) if _out is not None else None
     icon_name  = page.get("weather_icon")
-    icon_r    = layout["icon"]["radius"]
-    icon_gap  = layout["icon"]["gap"]
+    icon_r    = int(layout["icon"].get("radius") or 0)
+    icon_gap  = int(layout["icon"].get("gap") or 0)
     _ix = layout["icon"].get("x")
     _iy = layout["icon"].get("y")
     icon_cx = int(_ix) if _ix is not None else (lm + icon_r)
@@ -1407,8 +1459,11 @@ def _render_page_pil_locked(page: dict, layout: dict | None = None,
                 active_font = candidate
                 if _text_size(draw, text, candidate)[0] <= max_w:
                     break
+            # Editor previews (_out given) must not disturb the live page's scrolling
+            scroll_slot = f"{page_name}_{i}" if _out is None else f"preview:{page_name}_{i}"
             tw_full, th_sub = _text_size(draw, text, active_font)
             if tw_full <= max_w:
+                _stop_scroll(scroll_slot)
                 cx = int(explicit_x) if explicit_x is not None else W // 2
                 draw.text((cx - tw_full // 2, y_top), text, font=active_font, fill=color)
             else:
@@ -1429,7 +1484,8 @@ def _render_page_pil_locked(page: dict, layout: dict | None = None,
                     if not needs_marquee:
                         l2 = _truncate_to_fit(draw, l2_raw, active_font, max_w) if l2_raw else ""
 
-                scroll_slot = f"{page_name}_{i}"
+                if not needs_marquee:
+                    _stop_scroll(scroll_slot)
                 if needs_marquee:
                     tw_s, th_s = _text_size(draw, text, active_font)
                     offset, _  = _tick_scroll(scroll_slot, text, tw_s, max_w)
@@ -1515,9 +1571,16 @@ def _render_page_pil_locked(page: dict, layout: dict | None = None,
             pos_h = max(6, int(pos.get("h") or 14))
             cx = int(explicit_x) if explicit_x is not None else (lm + icon_r * 2 + icon_gap + tw // 2)
             max_w = min(W - lm - rm, max(1, 2 * (right_bound - cx)))
+            aqi   = page.get("aqi_overlay")
+            if aqi and cx < _aqi_center(layout):
+                # Three-digit temperatures would otherwise run into the AQI value
+                aqi_w = _text_size(draw, str(aqi.get("value", "")),
+                                   _get_font(layout["aqi"]["value_size"], layout))[0]
+                max_w = min(max_w, max(1, _aqi_center(layout) - aqi_w // 2 - 6 - lm))
             f, text, tw = _fit_text(draw, text, f, pos_h, max_w, layout)
             if explicit_x is not None:
-                x_left = max(lm, min(right_bound - tw, int(explicit_x) - tw // 2))
+                x_left = max(lm, min(lm + max_w - tw if aqi else right_bound - tw,
+                                     int(explicit_x) - tw // 2))
             else:
                 x_left = lm + icon_r * 2 + icon_gap
             draw.text((x_left, y_top), text, font=f, fill=color)
@@ -1588,10 +1651,10 @@ def _img_to_rgb565(img: "Image.Image") -> bytes:
     return bytes(buf)
 
 
-def _compose_page_from_cache(page_name: str, page_id: int) -> "bytes | None":
+def _compose_page_from_cache(page_name: str, page: dict) -> "bytes | None":
     """Compose a page frame from cached bg_arr + strip arrays. Returns None on miss."""
     bg_e = _page_bg_cache.get(page_name)
-    if bg_e is None or bg_e.get("page_id") != page_id:
+    if bg_e is None or bg_e.get("page") is not page:
         return None
     try:
         frame = bg_e["bg_arr"].copy()
@@ -1621,9 +1684,13 @@ def _compose_page_from_cache(page_name: str, page_id: int) -> "bytes | None":
         return None
 
 
-def _build_page_cache(page_name: str, page_id: int,
+def _build_page_cache(page_name: str, page: dict,
                       img: "Image.Image", zones: list) -> None:
-    """Store bg_arr (scroll zones blanked) and zone metadata, keyed by page object id."""
+    """Store bg_arr (scroll zones blanked) and zone metadata for this page object.
+
+    The page itself is kept, not its id(): Python reuses ids of freed objects,
+    so an id match could serve one event's frame for another.
+    """
     try:
         bg_img  = img.copy()
         bg_draw = ImageDraw.Draw(bg_img)
@@ -1632,7 +1699,7 @@ def _build_page_cache(page_name: str, page_id: int,
             # area exactly matches the pw×ph zone the compose path overwrites
             bg_draw.rectangle([px, py, px + pw - 1, py + ph - 1], fill=(0, 0, 0))
         _page_bg_cache[page_name] = {
-            "page_id": page_id,
+            "page":    page,
             "bg_arr":  _pil_to_arr(bg_img),
             "zones":   zones[:],
         }
@@ -1663,8 +1730,6 @@ def _render_page_rgb565_locked(page: dict, layout: dict | None = None,
                                rotate_180: bool = False) -> bytes:
     page_name = page.get("_name", "")
 
-    page_id = id(page)
-
     # ── Spotify fast path: full numpy cache, tiny PIL progress zone ───────────────
     if page_name == "spotify":
         data = _render_spotify_fast(page, layout)
@@ -1673,7 +1738,7 @@ def _render_page_rgb565_locked(page: dict, layout: dict | None = None,
 
     # ── General scroll page fast path: skip PIL on cache hit ─────────────────────
     if _NUMPY and page_name not in ("custom_image",):
-        data = _compose_page_from_cache(page_name, page_id)
+        data = _compose_page_from_cache(page_name, page)
         if data is not None:
             return _rotate_rgb565(data) if rotate_180 else data
 
@@ -1682,9 +1747,9 @@ def _render_page_rgb565_locked(page: dict, layout: dict | None = None,
 
     # If scroll zones were found, build/update bg cache for future ticks
     if _NUMPY and _current_scroll_zones and page_name not in ("custom_image",):
-        _build_page_cache(page_name, page_id, img, _current_scroll_zones)
+        _build_page_cache(page_name, page, img, _current_scroll_zones)
         # Use the newly cached data for this frame too
-        data = _compose_page_from_cache(page_name, page_id)
+        data = _compose_page_from_cache(page_name, page)
         if data is not None:
             return _rotate_rgb565(data) if rotate_180 else data
 

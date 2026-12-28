@@ -1,12 +1,18 @@
 """Configuration management — load, save, and validate config.json."""
 
+from __future__ import annotations
+
 import copy
 import json
 import os
+import shutil
 import tempfile
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(_BASE, "config.json")
+# Copy of the last config that loaded cleanly. A typo made while hand-editing
+# config.json would otherwise reset everything, including the web password.
+LAST_GOOD_FILE = os.path.join(_BASE, "config.last-good.json")
 
 DEFAULTS: dict = {
     "wifi": {
@@ -65,6 +71,25 @@ DEFAULTS: dict = {
     "aqi": {
         "update_interval_s": 900,
     },
+    "spotify": {
+        "client_id": "",
+        "client_secret": "",
+        "refresh_token": "",
+        "update_interval_s": 10,
+    },
+    "sleep": {
+        "enabled": False,
+        "start_h": 22,
+        "end_h": 7,
+        "days": [0, 1, 2, 3, 4, 5, 6],
+        "all_day_days": [],
+        "wake_minutes": 60,
+    },
+    "custom_images": {
+        "display_start_h": 0,
+        "display_end_h": 23,
+    },
+    "touch": {},
     "display_cache_s": 60,
     "setup_port": 8080,
     # Which network interface the setup/editor web server listens on:
@@ -101,20 +126,126 @@ _REQUIRED: list[tuple[str, str]] = [
 ]
 
 
-def load() -> dict:
-    """Load config.json, filling in defaults for any missing keys."""
-    try:
-        with open(CONFIG_FILE) as f:
-            raw = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        raw = {}
+# Shortest allowed refresh per source. Calendar parsing is slow on ARMv6.
+_MIN_INTERVAL_S = {"calendar": 300, "weather": 60, "aqi": 60, "commute": 60, "spotify": 5}
 
-    merged = copy.deepcopy(DEFAULTS)
-    for k, v in raw.items():
-        if isinstance(v, dict) and k in merged and isinstance(merged[k], dict):
-            merged[k].update(v)
+
+def _coerce(value, default):
+    """Return value as the default's type, or raise ValueError if it can't be."""
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+    elif isinstance(default, (int, float)):
+        if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+            number = float(value)
+            return int(number) if number.is_integer() else number
+    elif isinstance(default, type(value)):
+        return value
+    raise ValueError(f"expected {type(default).__name__}, got {type(value).__name__}")
+
+
+def merge(base: dict, incoming, problems: list[str] | None = None) -> dict:
+    """Merge incoming over base, one level deep, skipping values of the wrong type.
+
+    Each skipped value is described in `problems`. Keys without a default are
+    kept as they are.
+    """
+    out = copy.deepcopy(base)
+    problems = problems if problems is not None else []
+    if not isinstance(incoming, dict):
+        problems.append("settings must be a JSON object")
+        return out
+
+    def _put(target: dict, defaults: dict, key: str, value, label: str) -> None:
+        if key not in defaults:
+            target[key] = value
+            return
+        try:
+            target[key] = _coerce(value, defaults[key])
+        except ValueError as exc:
+            problems.append(f"{label}: {exc}")
+
+    for key, value in incoming.items():
+        default = DEFAULTS.get(key)
+        if isinstance(default, dict):
+            if not isinstance(value, dict):
+                problems.append(f"{key}: expected a section, got {type(value).__name__}")
+                continue
+            section = out.setdefault(key, {})
+            for sub, sub_value in value.items():
+                _put(section, default, sub, sub_value, f"{key}.{sub}")
         else:
-            merged[k] = v
+            _put(out, DEFAULTS, key, value, key)
+
+    for dim in ("width", "height"):
+        if out["display"][dim] <= 0:
+            problems.append(f"display.{dim}: must be greater than 0")
+            out["display"][dim] = base["display"][dim]
+    if not 1 <= out["setup_port"] <= 65535:   # a blank field arrives as 0
+        problems.append("setup_port: must be between 1 and 65535")
+        out["setup_port"] = base["setup_port"]
+    for section, minimum in _MIN_INTERVAL_S.items():
+        if out[section]["update_interval_s"] < minimum:
+            out[section]["update_interval_s"] = minimum
+    return out
+
+
+def _read(path: str) -> dict:
+    with open(path) as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("not a JSON object")
+    return raw
+
+
+def remember_good() -> None:
+    """Refresh the last-good copy if config.json is readable and has changed."""
+    try:
+        raw = _read(CONFIG_FILE)
+        try:
+            if _read(LAST_GOOD_FILE) == raw:
+                return   # unchanged — avoid an SD card write
+        except (OSError, ValueError):
+            pass
+        _write_atomic(LAST_GOOD_FILE, raw)
+    except (OSError, ValueError):
+        pass
+
+
+_reported: set = set()
+
+
+def _report_once(msg: str) -> None:
+    if msg not in _reported:
+        _reported.add(msg)
+        print(f"[config] {msg}")
+
+
+def load() -> dict:
+    """Load config.json over the defaults, tolerating bad or missing values."""
+    raw: dict = {}
+    try:
+        raw = _read(CONFIG_FILE)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:   # JSONDecodeError is a ValueError
+        _report_once(f"config.json is unreadable: {exc}")
+        try:
+            broken = CONFIG_FILE + ".broken"
+            if not os.path.exists(broken):   # keep the hand-edited file for repair
+                shutil.copy2(CONFIG_FILE, broken)
+        except OSError:
+            pass
+        try:
+            raw = _read(LAST_GOOD_FILE)
+            _report_once("using config.last-good.json instead")
+        except (OSError, ValueError):
+            _report_once("no last-good copy — using defaults")
+
+    problems: list[str] = []
+    merged = merge(DEFAULTS, raw, problems)
+    for problem in problems:
+        _report_once(f"ignoring bad value — {problem}")
 
     # DISPLAY_ROTATION env var overrides config — useful before config.json exists
     env_rot = os.environ.get("DISPLAY_ROTATION")
@@ -130,23 +261,28 @@ def load() -> dict:
     return merged
 
 
-def save(cfg: dict) -> None:
-    """Atomically write config to disk."""
-    dir_ = os.path.dirname(os.path.abspath(CONFIG_FILE))
+def _write_atomic(path: str, data: dict) -> None:
+    dir_ = os.path.dirname(os.path.abspath(path))
     os.makedirs(dir_, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")   # created 0600
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump(cfg, f, indent=2)
+            json.dump(data, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, CONFIG_FILE)
+        os.replace(tmp, path)
     except Exception:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def save(cfg: dict) -> None:
+    """Atomically write config to disk."""
+    _write_atomic(CONFIG_FILE, cfg)
+    remember_good()
 
 
 def is_complete(cfg: dict) -> bool:

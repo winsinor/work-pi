@@ -14,8 +14,8 @@ except ImportError:
 
 from render import _img_to_rgb565
 
-# Long-presses at or below this Y-fraction trigger power-off; it is also where
-# the power-off button is drawn (work_display._on_long_press gates on it).
+# Top edge of the button zone: Power Off on the left half, Deploy on the right.
+# Drawn here, and work_display._on_long_press gates on the same value.
 POWEROFF_Y_FRAC = 0.72
 
 _TTF_PATHS = [
