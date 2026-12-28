@@ -24,6 +24,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config as cfg_module
+from demo_pages import DEMO_PAGES
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 _SETUP_HTML = os.path.join(_BASE, "setup", "index.html")
@@ -368,139 +369,7 @@ def _wifi_status() -> dict:
         return {"status": "unknown", "message": str(exc)}
 
 
-# ── Demo pages for editor preview ──────────────────────────────────────────────────
-
-# Sample clear-day sky gradient so the editor preview reflects the live
-# weather-reactive background (see pages._sky_gradient).
-_DEMO_BG = [[18, 44, 92], [44, 92, 158]]
-
-_DEMO_PAGES: dict = {
-    "forecast": {
-        "_name": "forecast",
-        "title": "Forecast",
-        "bg": _DEMO_BG,
-        "lines": [
-            {"text": "72°F",                  "size": 3, "color": "white"},
-            {"text": "Partly Cloudy",          "size": 1, "color": "white",    "left_align": True},
-            {"text": "Hi 78°  Lo 61°",         "size": 1, "color": "cyan",     "left_align": True},
-            {"text": "20% chance of rain",     "size": 1, "color": "white",    "left_align": True},
-            {"text": "Hum: 65%",               "size": 0, "color": "cyan",     "left_align": True},
-            {"text": "8mph W",                 "size": 0, "color": "white",    "left_align": True},
-            {"text": "becoming sunny later",   "size": 0, "color": "darkgrey", "left_align": True},
-        ],
-        "hourly_grid": [
-            {"label": "1pm", "temp": "70°", "rain": "15%", "rain_color": "white"},
-            {"label": "3pm", "temp": "72°", "rain": "10%", "rain_color": "white"},
-            {"label": "5pm", "temp": "71°", "rain": "5%",  "rain_color": "darkgrey"},
-            {"label": "7pm", "temp": "68°", "rain": "0%",  "rain_color": "darkgrey"},
-            {"label": "9pm", "temp": "65°", "rain": "0%",  "rain_color": "darkgrey"},
-        ],
-        "weather_icon": "partly_cloudy",
-        "aqi_overlay": {"value": 42, "color": "green"},
-    },
-    "forecast_stale": {
-        "_name": "forecast",
-        "title": "Forecast",
-        "bg": _DEMO_BG,
-        "lines": [
-            {"text": "72°F",                  "size": 3, "color": "white"},
-            {"text": "Partly Cloudy",          "size": 1, "color": "white",    "left_align": True},
-            {"text": "Hi 78°  Lo 61°",         "size": 1, "color": "cyan",     "left_align": True},
-            {"text": "20% chance of rain",     "size": 1, "color": "white",    "left_align": True},
-            {"text": "Hum: 65%",               "size": 0, "color": "cyan",     "left_align": True},
-            {"text": "8mph W",                 "size": 0, "color": "white",    "left_align": True},
-            {"text": "becoming sunny later",   "size": 0, "color": "darkgrey", "left_align": True},
-        ],
-        "hourly_grid": [
-            {"label": "1pm", "temp": "70°", "rain": "15%", "rain_color": "white"},
-            {"label": "3pm", "temp": "72°", "rain": "10%", "rain_color": "white"},
-            {"label": "5pm", "temp": "71°", "rain": "5%",  "rain_color": "darkgrey"},
-            {"label": "7pm", "temp": "68°", "rain": "0%",  "rain_color": "darkgrey"},
-            {"label": "9pm", "temp": "65°", "rain": "0%",  "rain_color": "darkgrey"},
-        ],
-        "weather_icon": "partly_cloudy",
-        "aqi_overlay": {"value": 42, "color": "green"},
-        "stale": True,
-    },
-    "calendar": {
-        "_name": "calendar",
-        "title": "Calendar",
-        # Urgency vignette (~15 min out — warm; see pages._ramp / _WARM_VIG).
-        "bg_vignette": [[160, 62, 29], [0, 0, 0]],
-        "lines": [
-            {"text": "Design Review",          "color": "white", "wrap": True},
-            {"text": "in 15 min",              "size": 3, "color": "red"},
-            {"text": "2:00 - 3:00 PM",         "size": 1, "color": "grey"},
-            {"text": "Conference Room A",       "size": 0, "color": "grey"},
-            {"text": "Then: 1:1 with Manager", "color": "grey"},
-        ],
-    },
-    "calendar_empty": {
-        "_name": "calendar_empty",
-        "title": "Calendar",
-        "bg": _DEMO_BG,   # empty state falls back to the shared sky gradient
-        "lines": [
-            {"text": "No upcoming",             "size": 1, "color": "darkgrey"},
-            {"text": "events today",            "size": 1, "color": "darkgrey"},
-            {"text": "Next: Electrical Meeting","color": "white"},
-            {"text": "Mon. 9:00 - 10:00 AM",   "size": 1, "color": "grey"},
-            {"text": "Then: Team Standup",      "color": "grey"},
-            {"text": "Tue. 8:30 - 8:45 AM",    "size": 1, "color": "grey"},
-        ],
-    },
-    "commute": {
-        "_name": "commute",
-        "title": "Commute Home",
-        # Traffic vignette (~+8 min on the worst route — warm; see pages._ramp).
-        "bg_vignette": [[159, 66, 28], [0, 0, 0]],
-        "lines": [
-            {"text": "Work → Home",              "size": 1, "color": "white"},
-            {"text": "24 min",                   "size": 2, "color": "green"},
-            {"text": "Via I-95",                 "size": 0, "color": "darkgrey"},
-            {"text": "Work → Waypoint → Home",   "size": 1, "color": "white"},
-            {"text": "31 min",                   "size": 2, "color": "yellow"},
-            {"text": "+8 min (traffic)",          "size": 0, "color": "yellow"},
-        ],
-    },
-    "wfh": {
-        "_name": "wfh",
-        "title": "Working From Home",
-        "lines": [{"text": "Working From Home", "size": 3, "color": "white"}],
-    },
-    "ooo": {
-        "_name": "ooo",
-        "title": "Out of Office",
-        "lines": [
-            {"text": "Out of Office",        "size": 3, "color": "white"},
-            {"text": "Returning Mon Jan 20", "size": 1, "color": "cyan"},
-        ],
-    },
-    "travel": {
-        "_name": "travel",
-        "title": "Traveling for Work",
-        "lines": [
-            {"text": "Traveling for Work", "size": 3, "color": "white"},
-            {"text": "(Brighton, MI)",    "size": 2, "color": "cyan"},
-            {"text": "Returning Mon Jan 20", "size": 1, "color": "cyan"},
-        ],
-    },
-    "holiday": {
-        "_name": "holiday",
-        "title": "Holiday",
-        "lines": [{"text": "Martin Luther King Day", "size": 3, "color": "white"}],
-    },
-    "spotify": {
-        "_name":       "spotify",
-        "title":       "Now Playing",
-        "track":       "A Really Long Song Title That Will Scroll Across The Screen",
-        "artist":      "Artist Name",
-        "album":       "Album Name",
-        "art_url":     None,
-        "progress_ms": 75000,
-        "duration_ms": 210000,
-    },
-}
-
+# ── Editor preview ──────────────────────────────────────────────────────────────────
 
 def _render_preview(page_name: str, posted_layout: dict,
                     icon: str | None, scale: int) -> tuple:
@@ -520,8 +389,8 @@ def _render_preview(page_name: str, posted_layout: dict,
     if page_name == "clock":
         from pages import build_clock_page
         page = build_clock_page()
-    elif page_name in _DEMO_PAGES:
-        page = copy.deepcopy(_DEMO_PAGES[page_name])
+    elif page_name in DEMO_PAGES:
+        page = copy.deepcopy(DEMO_PAGES[page_name])
     else:
         page = {"_name": page_name, "title": page_name.title(), "lines": []}
 
@@ -569,6 +438,60 @@ def _spotify_exchange_code(code: str) -> None:
         cfg = cfg_module.load()
         cfg["spotify"]["refresh_token"] = tokens["refresh_token"]
         cfg_module.save(cfg)
+
+
+# ── Request helpers ─────────────────────────────────────────────────────────────────
+
+def _get_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "work-pi-dashboard/1.0"})
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        return json.loads(resp.read())
+
+
+def _geocode(query: str) -> dict | None:
+    """Look up a place name. Returns lat/lon/display_name and, if known, timezone."""
+    found = _get_json("https://nominatim.openstreetmap.org/search"
+                      f"?format=json&q={urllib.parse.quote(query)}&limit=1")
+    if not found:
+        return None
+    place = {"lat": float(found[0]["lat"]), "lon": float(found[0]["lon"]),
+             "display_name": found[0].get("display_name", "")}
+    try:
+        zone = _get_json("https://timeapi.io/api/timezone/coordinate"
+                         f"?latitude={place['lat']}&longitude={place['lon']}").get("timeZone")
+        if zone:
+            place["timezone"] = zone
+    except Exception:
+        pass   # the user can still pick the time zone by hand
+    return place
+
+
+def _screenshot(display: dict) -> bytes:
+    """What the framebuffer is showing now, as an upright PNG."""
+    from PIL import Image
+    W, H = display["width"], display["height"]
+    with open(display["framebuffer"], "rb") as f:
+        raw = f.read(W * H * 2)
+    pixels = (lo | hi << 8 for lo, hi in zip(raw[::2], raw[1::2]))
+    img = Image.new("RGB", (W, H))
+    img.putdata([((p >> 8) & 0xF8, (p >> 3) & 0xFC, (p << 3) & 0xF8) for p in pixels])
+    if display.get("rotation", 0) == 180:
+        img = img.rotate(180)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _uploaded_file(content_type: str, body: bytes) -> tuple[str, bytes]:
+    """(file name, contents) of the form's `image` field, or ("", b"")."""
+    message = email.parser.BytesParser().parsebytes(
+        f"Content-Type: {content_type}\r\n\r\n".encode() + body)
+    for part in message.walk():
+        if part.get_param("name", header="Content-Disposition") == "image":
+            # Leading dots would hide the file from the display and the list
+            name = os.path.basename(part.get_filename() or "").lstrip(".")
+            return name, part.get_payload(decode=True) or b""
+    return "", b""
 
 
 # ── HTTP handler ────────────────────────────────────────────────────────────────────
@@ -634,7 +557,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_html_str_raw(self, content: str, status: int = 200):
+    def _send_html_page(self, content: str, status: int = 200):
         body = content.encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -707,207 +630,94 @@ class SetupHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"error": str(exc)}, 500)
             return
+        self._send_png(png, cache="max-age=3600")
+
+    def _query(self, name: str) -> str:
+        """First value of a query-string parameter, or ""."""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        return (query.get(name) or [""])[0]
+
+    def _json_object(self, body: bytes) -> dict | None:
+        """Parse a JSON object. Answers 400 and returns None if it isn't one."""
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            self._send_json({"error": "Invalid JSON"}, 400)
+            return None
+        return data
+
+    def _send_png(self, png: bytes, cache: str = "no-cache", extra: dict | None = None) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
         self.send_header("Content-Length", str(len(png)))
-        self.send_header("Cache-Control", "max-age=3600")
+        self.send_header("Cache-Control", cache)
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(png)
 
+    # ── routing ───────────────────────────────────────────────────────────────
+    # Exact paths first, then prefixes in order. Prefix handlers get the rest of
+    # the path; POST handlers get the request body.
+    _GET = {
+        "/": "_get_setup_page",
+        "/setup": "_get_setup_page",
+        "/login": "_get_login_page",
+        "/api/auth/status": "_get_auth_status",
+        "/api/config": "_get_config",
+        "/api/wifi/scan": "_get_wifi_scan",
+        "/api/wifi/status": "_get_wifi_status",
+        "/api/local_ip": "_get_local_ip",
+        "/api/custom-images": "_get_custom_images",
+        "/api/geocode": "_get_geocode",
+        "/api/screenshot": "_get_screenshot",
+        "/api/spotify/redirect-uri": "_get_spotify_redirect_uri",
+        "/api/spotify/status": "_get_spotify_status",
+        "/api/spotify/auth-url": "_get_spotify_auth_url",
+        "/spotify/callback": "_get_spotify_callback",
+        "/work/layout": "_get_layout",
+        "/editor": "_get_editor",
+        "/editor/": "_get_editor",
+        "/editor/work": "_get_editor",
+        "/editor/work/": "_get_editor",
+    }
+    _GET_PREFIX = (
+        ("/work/editor/", "_get_editor_asset"),
+        ("/editor/", "_get_editor_file"),
+        ("/icons/", "_get_icon_file"),
+        ("/work/icon/", "_get_weather_icon"),
+    )
+    _POST = {
+        "/api/auth/login": "_post_login",
+        "/api/auth/logout": "_post_logout",
+        "/api/auth/set-password": "_post_set_password",
+        "/api/config": "_post_config",
+        "/api/spotify/exchange-code": "_post_spotify_code",
+        "/api/wifi/connect": "_post_wifi_connect",
+        "/api/upload-image": "_post_upload_image",
+        "/api/delete-image": "_post_delete_image",
+        "/work/layout/save": "_post_layout",
+    }
+    _POST_PREFIX = (
+        ("/work/preview/", "_post_preview"),
+    )
+
+    def _dispatch(self, exact: dict, prefixes: tuple, path: str, *args) -> None:
+        if path in exact:
+            getattr(self, exact[path])(*args)
+            return
+        for prefix, method in prefixes:
+            if path.startswith(prefix):
+                getattr(self, method)(path[len(prefix):], *args)
+                return
+        self.send_error(404)
+
     def do_GET(self):
         path = self.path.split("?")[0]
-        if not self._gate(path):
-            return
-
-        if path == "/login":
-            cfg = cfg_module.load()
-            # Nothing to log into until a password exists, and an existing session
-            # shouldn't see the login form — bounce both straight to the app.
-            if not _password_set(cfg) or self._is_authed(cfg):
-                self.send_response(302); self.send_header("Location", "/"); self.end_headers()
-            else:
-                self._send_html_str_raw(_LOGIN_PAGE)
-
-        elif path in ("/", "/setup"):
-            self._send_html(_SETUP_HTML)
-
-        elif path == "/api/auth/status":
-            cfg = cfg_module.load()
-            self._send_json({"password_set": _password_set(cfg),
-                             "authed": self._is_authed(cfg)})
-
-        elif path == "/api/config":
-            cfg = _mask_secrets(cfg_module.load())
-            cfg.pop("auth", None)   # never expose password hash / session secret
-            self._send_json(cfg)
-
-        elif path == "/api/wifi/scan":
-            self._send_json({"networks": _wifi_scan()})
-
-        elif path == "/api/wifi/status":
-            self._send_json(_wifi_status())
-
-        elif path == "/api/local_ip":
-            self._send_json({"ip": _get_local_ip()})
-
-        elif path == "/api/custom-images":
-            filenames = []
-            if os.path.isdir(_CUSTOM_IMAGES_DIR):
-                for fname in sorted(os.listdir(_CUSTOM_IMAGES_DIR)):
-                    ext = os.path.splitext(fname)[1].lower()
-                    if ext in _ALLOWED_IMAGE_EXTS:
-                        filenames.append(fname)
-            self._send_json({"images": filenames})
-
-        elif path == "/api/geocode":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            q  = (qs.get("q") or [""])[0].strip()
-            if not q:
-                self._send_json({"error": "q parameter required"}, 400)
-                return
-            try:
-                url = ("https://nominatim.openstreetmap.org/search"
-                       f"?format=json&q={urllib.parse.quote(q)}&limit=1")
-                req = urllib.request.Request(
-                    url, headers={"User-Agent": "work-pi-dashboard/1.0"})
-                with urllib.request.urlopen(req, timeout=6) as resp:
-                    data = json.loads(resp.read())
-                if data:
-                    lat = float(data[0]["lat"])
-                    lon = float(data[0]["lon"])
-                    result = {
-                        "lat": lat,
-                        "lon": lon,
-                        "display_name": data[0].get("display_name", ""),
-                    }
-                    # Auto-detect timezone from coordinates
-                    try:
-                        tz_url = (f"https://timeapi.io/api/timezone/coordinate"
-                                  f"?latitude={lat}&longitude={lon}")
-                        tz_req = urllib.request.Request(
-                            tz_url, headers={"User-Agent": "work-pi-dashboard/1.0"})
-                        with urllib.request.urlopen(tz_req, timeout=6) as tz_resp:
-                            tz_data = json.loads(tz_resp.read())
-                        tz = tz_data.get("timeZone", "")
-                        if tz:
-                            result["timezone"] = tz
-                    except Exception:
-                        pass  # timezone lookup is best-effort
-                    self._send_json(result)
-                else:
-                    self._send_json({"error": "Location not found"}, 404)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, 502)
-
-        elif path in ("/editor", "/editor/", "/editor/work", "/editor/work/"):
-            self._send_file(os.path.join(_EDITOR_DIR, "work", "index.html"), _EDITOR_DIR)
-
-        elif path.startswith("/work/editor/"):
-            rel = path[len("/work/editor/"):]
-            self._send_file(os.path.join(_EDITOR_DIR, "work", rel), _EDITOR_DIR)
-
-        elif path.startswith("/editor/"):
-            rel = path[len("/editor/"):]
-            self._send_file(os.path.join(_EDITOR_DIR, rel), _EDITOR_DIR)
-
-        elif path.startswith("/icons/"):
-            rel = path[len("/icons/"):]
-            self._send_file(os.path.join(_ICONS_DIR, rel), _ICONS_DIR)
-
-        elif path.startswith("/work/icon/"):
-            self._send_icon(path[len("/work/icon/"):])
-
-        elif path == "/api/screenshot":
-            try:
-                cfg = cfg_module.load()
-                fb_path = cfg["display"]["framebuffer"]
-                W = cfg["display"]["width"]
-                H = cfg["display"]["height"]
-                with open(fb_path, "rb") as f:
-                    raw = f.read(W * H * 2)
-                from PIL import Image
-                img = Image.new("RGB", (W, H))
-                pixels = []
-                for i in range(W * H):
-                    lo = raw[i * 2]
-                    hi = raw[i * 2 + 1]
-                    p = lo | (hi << 8)
-                    r = (p >> 8) & 0xF8
-                    g = (p >> 3) & 0xFC
-                    b = (p << 3) & 0xF8
-                    pixels.append((r, g, b))
-                img.putdata(pixels)
-                if cfg["display"].get("rotation", 0) == 180:
-                    img = img.rotate(180)
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                png = buf.getvalue()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(png)))
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                self.wfile.write(png)
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, 500)
-
-        elif path == "/work/layout":
-            from page_layout import apply_layout_overrides
-            try:
-                with open(_LAYOUT_FILE) as f:
-                    merged = apply_layout_overrides(json.load(f))
-            except (OSError, ValueError):
-                merged = apply_layout_overrides({})
-            self._send_json(merged)
-
-        elif path == "/api/spotify/redirect-uri":
-            cfg  = cfg_module.load()
-            self._send_json({"redirect_uri": _spotify_redirect_uri(cfg)})
-
-        elif path == "/api/spotify/status":
-            cfg = cfg_module.load()
-            sp  = cfg.get("spotify") or {}
-            connected = bool(sp.get("refresh_token", "").strip())
-            self._send_json({"connected": connected,
-                             "has_credentials": bool(sp.get("client_id") and sp.get("client_secret"))})
-
-        elif path == "/api/spotify/auth-url":
-            cfg = cfg_module.load()
-            sp  = cfg.get("spotify") or {}
-            client_id = sp.get("client_id", "").strip()
-            if not client_id:
-                self._send_json({"error": "client_id not set"}, 400)
-                return
-            redirect_uri = _spotify_redirect_uri(cfg)
-            params = urllib.parse.urlencode({
-                "client_id":     client_id,
-                "response_type": "code",
-                "redirect_uri":  redirect_uri,
-                "scope":         "user-read-currently-playing user-read-playback-state",
-            })
-            self._send_json({"auth_url": f"https://accounts.spotify.com/authorize?{params}",
-                             "redirect_uri": redirect_uri})
-
-        elif path == "/spotify/callback":
-            qs   = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            code = (qs.get("code") or [None])[0]
-            err  = (qs.get("error") or [None])[0]
-            if err or not code:
-                self._send_html_str(
-                    f"<h2>Spotify auth failed</h2><p>{html.escape(err or 'No code')}</p><p>Close this tab and try again.</p>")
-                return
-            try:
-                _spotify_exchange_code(code)
-                self._send_html_str(
-                    "<h2 style='color:#1db954'>&#x2713; Spotify connected!</h2>"
-                    "<p>Your account is linked. You can close this tab.</p>"
-                    "<script>setTimeout(()=>window.close(),2000)</script>")
-            except Exception as exc:
-                self._send_html_str(
-                    f"<h2>Token exchange failed</h2><pre>{html.escape(str(exc))}</pre><p>Close this tab and try again.</p>")
-
-        else:
-            self.send_error(404)
+        if self._gate(path):
+            self._dispatch(self._GET, self._GET_PREFIX, path)
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -915,277 +725,8 @@ class SetupHandler(BaseHTTPRequestHandler):
             return
         # Anyone can reach the login endpoint, so don't buffer megabytes for it
         body = self._read_body(4096 if path in _PUBLIC_PATHS else self._MAX_BODY_BYTES)
-        if body is None:   # oversized — 413 already sent
-            return
-
-        if path == "/api/auth/login":
-            ip = self.client_address[0]
-            if not _login_attempt(ip):
-                self._send_json({"error": "Too many attempts"}, 429)
-                return
-            try:
-                password = str(json.loads(body or b"{}").get("password") or "")
-            except (json.JSONDecodeError, AttributeError):
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            cfg = cfg_module.load()
-            if not _password_set(cfg):
-                self._send_json({"error": "No password configured"}, 400)
-                return
-            if _verify_password(cfg, password):
-                _login_reset(ip)
-                self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
-            else:
-                self._send_json({"error": "Incorrect password"}, 401)
-            return
-
-        elif path == "/api/auth/logout":
-            self._send_json(
-                {"status": "ok"},
-                set_cookie=f"{_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
-            return
-
-        elif path == "/api/auth/set-password":
-            try:
-                data = json.loads(body or b"{}")
-                if not isinstance(data, dict):
-                    raise ValueError("not an object")
-            except ValueError:
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            new = str(data.get("new", ""))
-            current = str(data.get("current", ""))
-            with _config_lock:
-                cfg = cfg_module.load()
-                # Changing an existing password requires the current one (a stolen
-                # session alone shouldn't be enough to lock the owner out).
-                if _password_set(cfg) and not _verify_password(cfg, current):
-                    self._send_json({"error": "Current password is incorrect"}, 403)
-                    return
-                if len(new) < _MIN_PASSWORD_LEN:
-                    self._send_json(
-                        {"error": f"Password must be at least {_MIN_PASSWORD_LEN} characters"}, 400)
-                    return
-                salt = secrets.token_hex(16)
-                cfg.setdefault("auth", {})
-                cfg["auth"]["salt"] = salt
-                cfg["auth"]["iterations"] = _PBKDF2_ITERS
-                cfg["auth"]["password_hash"] = _hash_password(new, salt, _PBKDF2_ITERS)
-                # Rotate the signing secret so all previously issued sessions are killed.
-                cfg["auth"]["session_secret"] = secrets.token_hex(32)
-                cfg["auth"].setdefault("session_days", 7)
-                cfg_module.save(cfg)
-            # Re-issue a fresh cookie so the caller stays signed in.
-            self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
-            return
-
-        if path == "/api/config":
-            try:
-                incoming = json.loads(body)
-                if not isinstance(incoming, dict):
-                    raise ValueError("not an object")
-            except ValueError:
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-
-            incoming.pop("auth", None)   # auth is managed only via /api/auth/*
-            _strip_secret_sentinels(incoming)
-            with _config_lock:
-                problems: list[str] = []
-                current = cfg_module.merge(cfg_module.load(), incoming, problems)
-                if problems:
-                    self._send_json({"error": "Not saved — " + "; ".join(problems)}, 400)
-                    return
-                cfg_module.save(current)
-            complete = cfg_module.is_complete(current)
-            # Sync Pi system timezone to match configured timezone
-            tz_synced = False
-            tz = current.get("location", {}).get("timezone", "").strip()
-            if tz:
-                try:
-                    r = subprocess.run(
-                        ["timedatectl", "set-timezone", tz],
-                        capture_output=True, timeout=5)
-                    tz_synced = r.returncode == 0
-                except Exception:
-                    pass
-            self._send_json({"status": "saved", "complete": complete, "tz_synced": tz_synced})
-            # Make sure the full response reaches the browser before anything
-            # waiting on config_saved (e.g. the live-apply restart watcher) can
-            # tear the process down mid-flush — otherwise the client sees the
-            # connection reset and reports a spurious "Save failed".
-            try:
-                self.wfile.flush()
-            except Exception:
-                pass
-            if complete:
-                config_saved.set()
-
-        elif path == "/api/spotify/exchange-code":
-            try:
-                data = json.loads(body) if body else {}
-            except json.JSONDecodeError:
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            code = data.get("code", "").strip()
-            if not code:
-                self._send_json({"error": "code required"}, 400)
-                return
-            try:
-                _spotify_exchange_code(code)
-                self._send_json({"status": "connected"})
-            except Exception as exc:
-                self._send_json({"error": str(exc)}, 500)
-
-        elif path == "/api/wifi/connect":
-            try:
-                data = json.loads(body)
-                ssid     = data.get("ssid", "").strip()
-                password = data.get("password", "")
-            except (json.JSONDecodeError, AttributeError):
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            if not ssid:
-                self._send_json({"error": "ssid required"}, 400)
-                return
-            result = _wifi_connect(ssid, password)
-            if result.get("status") == "connected":
-                try:
-                    with _config_lock:
-                        current = cfg_module.load()
-                        current["wifi"]["ssid"]     = ssid
-                        current["wifi"]["password"] = password
-                        cfg_module.save(current)
-                except Exception:
-                    pass
-                _remove_unmanaged_override()
-            self._send_json(result)
-
-        elif path == "/api/upload-image":
-            content_type = self.headers.get("Content-Type", "")
-            if "multipart/form-data" not in content_type:
-                self._send_json({"error": "multipart/form-data required"}, 400)
-                return
-            # Parse multipart body using email stdlib
-            # Reconstruct a full MIME message so email.parser can handle it
-            msg_bytes = (
-                f"Content-Type: {content_type}\r\n\r\n".encode() + body
-            )
-            msg = email.parser.BytesParser().parsebytes(msg_bytes)
-            file_data = None
-            file_name = None
-            for part in msg.walk():
-                cd = part.get("Content-Disposition", "")
-                if 'name="image"' in cd or "name=image" in cd:
-                    raw_fn = part.get_filename() or ""
-                    # Leading dots would hide the file from the display and the list
-                    file_name = os.path.basename(raw_fn).lstrip(".")
-                    file_data = part.get_payload(decode=True)
-                    break
-            if not file_data or not file_name:
-                self._send_json({"error": "No image file in request"}, 400)
-                return
-            ext = os.path.splitext(file_name)[1].lower()
-            if ext not in _ALLOWED_IMAGE_EXTS:
-                self._send_json({"error": f"Unsupported file type: {ext}"}, 400)
-                return
-            try:
-                from PIL import Image
-                with Image.open(io.BytesIO(file_data)) as probe:
-                    probe.verify()
-            except Exception:
-                self._send_json({"error": "That file isn't a readable image"}, 400)
-                return
-            os.makedirs(_CUSTOM_IMAGES_DIR, exist_ok=True)
-            # Write then rename, so the display never picks up half a file
-            fd, tmp = tempfile.mkstemp(dir=_CUSTOM_IMAGES_DIR, suffix=".tmp")
-            with os.fdopen(fd, "wb") as f:
-                f.write(file_data)
-            os.replace(tmp, os.path.join(_CUSTOM_IMAGES_DIR, file_name))
-            self._send_json({"status": "saved", "filename": file_name})
-
-        elif path == "/api/delete-image":
-            try:
-                filename = json.loads(body).get("filename", "")
-            except (json.JSONDecodeError, AttributeError):
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            if not filename or os.sep in filename or filename.startswith("."):
-                self._send_json({"error": "Invalid filename"}, 400)
-                return
-            target = os.path.join(_CUSTOM_IMAGES_DIR, filename)
-            if not os.path.normpath(target).startswith(os.path.normpath(_CUSTOM_IMAGES_DIR)):
-                self._send_json({"error": "Invalid filename"}, 400)
-                return
-            if not os.path.isfile(target):
-                self._send_json({"error": "File not found"}, 404)
-                return
-            os.remove(target)
-            self._send_json({"status": "deleted", "filename": filename})
-
-        elif path == "/work/layout/save":
-            try:
-                data = json.loads(body)
-                if not isinstance(data, dict) or not data:
-                    raise ValueError("not a layout")
-            except ValueError:
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            dir_ = os.path.dirname(os.path.abspath(_LAYOUT_FILE))
-            os.makedirs(dir_, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(data, f, indent=2)
-                os.replace(tmp, _LAYOUT_FILE)
-            except Exception as exc:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                self._send_json({"error": str(exc)}, 500)
-                return
-            try:
-                from render import invalidate_layout_cache
-                invalidate_layout_cache()
-            except Exception:
-                pass
-            self._send_json({"ok": True})
-
-        elif path.startswith("/work/preview/"):
-            page_name = path[len("/work/preview/"):]
-            qs = urllib.parse.parse_qs(
-                self.path.split("?", 1)[1] if "?" in self.path else ""
-            )
-            try:
-                scale = max(1, min(4, int(qs.get("scale", ["1"])[0])))
-            except ValueError:
-                scale = 1
-            icon_list = qs.get("icon", [])
-            icon = icon_list[0] if icon_list else None
-            try:
-                posted_layout = json.loads(body) if body else {}
-            except json.JSONDecodeError:
-                posted_layout = {}
-            try:
-                png, line_centers = _render_preview(page_name, posted_layout, icon, scale)
-            except Exception as exc:
-                print(f"[preview] {page_name}: {exc}")
-                self._send_json({"error": str(exc)}, 500)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(png)))
-            self.send_header("Cache-Control", "no-cache")
-            # Exact center-Y the renderer used for each line, so the editor can
-            # freeze auto positions without re-deriving the layout math.
-            if line_centers is not None:
-                self.send_header("X-Line-Centers", json.dumps(line_centers))
-            self.end_headers()
-            self.wfile.write(png)
-
-        else:
-            self.send_error(404)
+        if body is not None:   # None = oversized, 413 already sent
+            self._dispatch(self._POST, self._POST_PREFIX, path, body)
 
     def do_OPTIONS(self):
         # The setup UI is served same-origin, so no cross-origin access is granted.
@@ -1193,6 +734,361 @@ class SetupHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Allow", "GET, POST, OPTIONS")
         self.end_headers()
+
+    # ── GET ───────────────────────────────────────────────────────────────────
+
+    def _get_login_page(self) -> None:
+        cfg = cfg_module.load()
+        # Nothing to log into until a password exists, and an existing session
+        # shouldn't see the login form — bounce both straight to the app.
+        if not _password_set(cfg) or self._is_authed(cfg):
+            self.send_response(302); self.send_header("Location", "/"); self.end_headers()
+        else:
+            self._send_html_page(_LOGIN_PAGE)
+
+    def _get_setup_page(self) -> None:
+        self._send_html(_SETUP_HTML)
+
+    def _get_auth_status(self) -> None:
+        cfg = cfg_module.load()
+        self._send_json({"password_set": _password_set(cfg),
+                         "authed": self._is_authed(cfg)})
+
+    def _get_config(self) -> None:
+        cfg = _mask_secrets(cfg_module.load())
+        cfg.pop("auth", None)   # never expose password hash / session secret
+        self._send_json(cfg)
+
+    def _get_wifi_scan(self) -> None:
+        self._send_json({"networks": _wifi_scan()})
+
+    def _get_wifi_status(self) -> None:
+        self._send_json(_wifi_status())
+
+    def _get_local_ip(self) -> None:
+        self._send_json({"ip": _get_local_ip()})
+
+    def _get_custom_images(self) -> None:
+        filenames = []
+        if os.path.isdir(_CUSTOM_IMAGES_DIR):
+            for fname in sorted(os.listdir(_CUSTOM_IMAGES_DIR)):
+                ext = os.path.splitext(fname)[1].lower()
+                if ext in _ALLOWED_IMAGE_EXTS:
+                    filenames.append(fname)
+        self._send_json({"images": filenames})
+
+    def _get_geocode(self) -> None:
+        q = self._query("q").strip()
+        if not q:
+            self._send_json({"error": "q parameter required"}, 400)
+            return
+        try:
+            place = _geocode(q)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, 502)
+            return
+        if place is None:
+            self._send_json({"error": "Location not found"}, 404)
+        else:
+            self._send_json(place)
+
+    def _get_editor(self) -> None:
+        self._send_file(os.path.join(_EDITOR_DIR, "work", "index.html"), _EDITOR_DIR)
+
+    def _get_editor_asset(self, rel: str) -> None:
+        self._send_file(os.path.join(_EDITOR_DIR, "work", rel), _EDITOR_DIR)
+
+    def _get_editor_file(self, rel: str) -> None:
+        self._send_file(os.path.join(_EDITOR_DIR, rel), _EDITOR_DIR)
+
+    def _get_icon_file(self, rel: str) -> None:
+        self._send_file(os.path.join(_ICONS_DIR, rel), _ICONS_DIR)
+
+    def _get_weather_icon(self, rel: str) -> None:
+        self._send_icon(rel)
+
+    def _get_screenshot(self) -> None:
+        try:
+            self._send_png(_screenshot(cfg_module.load()["display"]))
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, 500)
+
+    def _get_layout(self) -> None:
+        from page_layout import apply_layout_overrides
+        try:
+            with open(_LAYOUT_FILE) as f:
+                merged = apply_layout_overrides(json.load(f))
+        except (OSError, ValueError):
+            merged = apply_layout_overrides({})
+        self._send_json(merged)
+
+    def _get_spotify_redirect_uri(self) -> None:
+        cfg  = cfg_module.load()
+        self._send_json({"redirect_uri": _spotify_redirect_uri(cfg)})
+
+    def _get_spotify_status(self) -> None:
+        cfg = cfg_module.load()
+        sp  = cfg.get("spotify") or {}
+        connected = bool(sp.get("refresh_token", "").strip())
+        self._send_json({"connected": connected,
+                         "has_credentials": bool(sp.get("client_id") and sp.get("client_secret"))})
+
+    def _get_spotify_auth_url(self) -> None:
+        cfg = cfg_module.load()
+        sp  = cfg.get("spotify") or {}
+        client_id = sp.get("client_id", "").strip()
+        if not client_id:
+            self._send_json({"error": "client_id not set"}, 400)
+            return
+        redirect_uri = _spotify_redirect_uri(cfg)
+        params = urllib.parse.urlencode({
+            "client_id":     client_id,
+            "response_type": "code",
+            "redirect_uri":  redirect_uri,
+            "scope":         "user-read-currently-playing user-read-playback-state",
+        })
+        self._send_json({"auth_url": f"https://accounts.spotify.com/authorize?{params}",
+                         "redirect_uri": redirect_uri})
+
+    def _get_spotify_callback(self) -> None:
+        code = self._query("code")
+        err  = self._query("error")
+        if err or not code:
+            self._send_html_str(
+                f"<h2>Spotify auth failed</h2><p>{html.escape(err or 'No code')}</p><p>Close this tab and try again.</p>")
+            return
+        try:
+            _spotify_exchange_code(code)
+            self._send_html_str(
+                "<h2 style='color:#1db954'>&#x2713; Spotify connected!</h2>"
+                "<p>Your account is linked. You can close this tab.</p>"
+                "<script>setTimeout(()=>window.close(),2000)</script>")
+        except Exception as exc:
+            self._send_html_str(
+                f"<h2>Token exchange failed</h2><pre>{html.escape(str(exc))}</pre><p>Close this tab and try again.</p>")
+
+    # ── POST ──────────────────────────────────────────────────────────────────
+
+    def _post_login(self, body: bytes) -> None:
+        ip = self.client_address[0]
+        if not _login_attempt(ip):
+            self._send_json({"error": "Too many attempts"}, 429)
+            return
+        data = self._json_object(body)
+        if data is None:
+            return
+        password = str(data.get("password") or "")
+        cfg = cfg_module.load()
+        if not _password_set(cfg):
+            self._send_json({"error": "No password configured"}, 400)
+            return
+        if _verify_password(cfg, password):
+            _login_reset(ip)
+            self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
+        else:
+            self._send_json({"error": "Incorrect password"}, 401)
+
+    def _post_logout(self, _body) -> None:
+        self._send_json(
+            {"status": "ok"},
+            set_cookie=f"{_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+
+    def _post_set_password(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        new = str(data.get("new", ""))
+        current = str(data.get("current", ""))
+        with _config_lock:
+            cfg = cfg_module.load()
+            # Changing an existing password requires the current one (a stolen
+            # session alone shouldn't be enough to lock the owner out).
+            if _password_set(cfg) and not _verify_password(cfg, current):
+                self._send_json({"error": "Current password is incorrect"}, 403)
+                return
+            if len(new) < _MIN_PASSWORD_LEN:
+                self._send_json(
+                    {"error": f"Password must be at least {_MIN_PASSWORD_LEN} characters"}, 400)
+                return
+            salt = secrets.token_hex(16)
+            cfg.setdefault("auth", {})
+            cfg["auth"]["salt"] = salt
+            cfg["auth"]["iterations"] = _PBKDF2_ITERS
+            cfg["auth"]["password_hash"] = _hash_password(new, salt, _PBKDF2_ITERS)
+            # Rotate the signing secret so all previously issued sessions are killed.
+            cfg["auth"]["session_secret"] = secrets.token_hex(32)
+            cfg["auth"].setdefault("session_days", 7)
+            cfg_module.save(cfg)
+        # Re-issue a fresh cookie so the caller stays signed in.
+        self._send_json({"status": "ok"}, set_cookie=self._session_cookie(cfg))
+
+    def _post_config(self, body: bytes) -> None:
+        incoming = self._json_object(body)
+        if incoming is None:
+            return
+        incoming.pop("auth", None)   # auth is managed only via /api/auth/*
+        _strip_secret_sentinels(incoming)
+        with _config_lock:
+            problems: list[str] = []
+            current = cfg_module.merge(cfg_module.load(), incoming, problems)
+            if problems:
+                self._send_json({"error": "Not saved — " + "; ".join(problems)}, 400)
+                return
+            cfg_module.save(current)
+        complete = cfg_module.is_complete(current)
+        # Sync Pi system timezone to match configured timezone
+        tz_synced = False
+        tz = current.get("location", {}).get("timezone", "").strip()
+        if tz:
+            try:
+                r = subprocess.run(
+                    ["timedatectl", "set-timezone", tz],
+                    capture_output=True, timeout=5)
+                tz_synced = r.returncode == 0
+            except Exception:
+                pass
+        self._send_json({"status": "saved", "complete": complete, "tz_synced": tz_synced})
+        # Make sure the full response reaches the browser before anything
+        # waiting on config_saved (e.g. the live-apply restart watcher) can
+        # tear the process down mid-flush — otherwise the client sees the
+        # connection reset and reports a spurious "Save failed".
+        try:
+            self.wfile.flush()
+        except Exception:
+            pass
+        if complete:
+            config_saved.set()
+
+    def _post_spotify_code(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        code = str(data.get("code") or "").strip()
+        if not code:
+            self._send_json({"error": "code required"}, 400)
+            return
+        try:
+            _spotify_exchange_code(code)
+            self._send_json({"status": "connected"})
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, 500)
+
+    def _post_wifi_connect(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        ssid     = str(data.get("ssid") or "").strip()
+        password = str(data.get("password") or "")
+        if not ssid:
+            self._send_json({"error": "ssid required"}, 400)
+            return
+        result = _wifi_connect(ssid, password)
+        if result.get("status") == "connected":
+            try:
+                with _config_lock:
+                    current = cfg_module.load()
+                    current["wifi"]["ssid"]     = ssid
+                    current["wifi"]["password"] = password
+                    cfg_module.save(current)
+            except Exception:
+                pass
+            _remove_unmanaged_override()
+        self._send_json(result)
+
+    def _post_upload_image(self, body: bytes) -> None:
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type:
+            self._send_json({"error": "multipart/form-data required"}, 400)
+            return
+        file_name, file_data = _uploaded_file(content_type, body)
+        if not file_data or not file_name:
+            self._send_json({"error": "No image file in request"}, 400)
+            return
+        ext = os.path.splitext(file_name)[1].lower()
+        if ext not in _ALLOWED_IMAGE_EXTS:
+            self._send_json({"error": f"Unsupported file type: {ext}"}, 400)
+            return
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(file_data)) as probe:
+                probe.verify()
+        except Exception:
+            self._send_json({"error": "That file isn't a readable image"}, 400)
+            return
+        os.makedirs(_CUSTOM_IMAGES_DIR, exist_ok=True)
+        # Write then rename, so the display never picks up half a file
+        fd, tmp = tempfile.mkstemp(dir=_CUSTOM_IMAGES_DIR, suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(file_data)
+        os.replace(tmp, os.path.join(_CUSTOM_IMAGES_DIR, file_name))
+        self._send_json({"status": "saved", "filename": file_name})
+
+    def _post_delete_image(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        filename = str(data.get("filename") or "")
+        if not filename or os.sep in filename or filename.startswith("."):
+            self._send_json({"error": "Invalid filename"}, 400)
+            return
+        target = os.path.join(_CUSTOM_IMAGES_DIR, filename)
+        if not os.path.normpath(target).startswith(os.path.normpath(_CUSTOM_IMAGES_DIR)):
+            self._send_json({"error": "Invalid filename"}, 400)
+            return
+        if not os.path.isfile(target):
+            self._send_json({"error": "File not found"}, 404)
+            return
+        os.remove(target)
+        self._send_json({"status": "deleted", "filename": filename})
+
+    def _post_layout(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        if not data:
+            self._send_json({"error": "Empty layout"}, 400)
+            return
+        dir_ = os.path.dirname(os.path.abspath(_LAYOUT_FILE))
+        os.makedirs(dir_, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=dir_, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, _LAYOUT_FILE)
+        except Exception as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            self._send_json({"error": str(exc)}, 500)
+            return
+        try:
+            from render import invalidate_layout_cache
+            invalidate_layout_cache()
+        except Exception:
+            pass
+        self._send_json({"ok": True})
+
+    def _post_preview(self, page_name: str, body: bytes) -> None:
+        try:
+            scale = max(1, min(4, int(self._query("scale") or 1)))
+        except ValueError:
+            scale = 1
+        icon = self._query("icon") or None
+        try:
+            posted_layout = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            posted_layout = {}
+        try:
+            png, line_centers = _render_preview(page_name, posted_layout, icon, scale)
+        except Exception as exc:
+            print(f"[preview] {page_name}: {exc}")
+            self._send_json({"error": str(exc)}, 500)
+            return
+        # Exact center-Y the renderer used for each line, so the editor can
+        # freeze auto positions without re-deriving the layout math.
+        self._send_png(png, extra={"X-Line-Centers": json.dumps(line_centers)}
+                       if line_centers is not None else None)
 
 
 # ── Server lifecycle ────────────────────────────────────────────────────────────────

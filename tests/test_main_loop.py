@@ -49,7 +49,12 @@ def rig(cfg, monkeypatch):
     monkeypatch.setattr(setup_server, "start", lambda port: "127.0.0.1")
     monkeypatch.setattr(setup_server, "config_saved", threading.Event())
     monkeypatch.setattr(w, "_hide_console_cursor", lambda: None)
-    monkeypatch.setattr(w, "_sleep_woke_at", float("-inf"))
+
+    class Dashboard(w.Dashboard):
+        def __init__(self, *args):
+            super().__init__(*args)
+            r.dash = self
+    monkeypatch.setattr(w, "Dashboard", Dashboard)
     monkeypatch.setattr(w, "_custom_image_pages", lambda c: [])
     monkeypatch.setattr(w, "_start_fetch_threads", lambda store: setattr(r, "store", store))
     monkeypatch.setattr(w, "_wait_for_first_data", lambda store: None)
@@ -59,7 +64,7 @@ def rig(cfg, monkeypatch):
         r.tap, r.hold = tap, hold
     monkeypatch.setattr(w.touch_mod, "start_touch", start_touch)
 
-    def buttons(c, layout, advance, stats):
+    def buttons(c, advance, stats):
         r.k3, r.k2 = advance, stats
         return True
     monkeypatch.setattr(w, "_start_button_threads", buttons)
@@ -122,7 +127,7 @@ def test_touch_while_asleep_only_wakes(rig):
     rig.start()
     rig.wait("sleep")
     for action in (lambda: rig.hold(160, 120), lambda: rig.hold(20, 230), rig.k2):
-        w._sleep_woke_at = float("-inf")
+        rig.dash.woke_at = float("-inf")
         rig.k3()
         action()
         time.sleep(0.1)
@@ -134,6 +139,7 @@ def test_touch_while_asleep_only_wakes(rig):
 def test_power_off_needs_the_overlay(rig, monkeypatch):
     real_sleep = time.sleep
     monkeypatch.setattr(w.time, "sleep", lambda s: real_sleep(min(s, 0.01)))
+    monkeypatch.setattr(w.os, "geteuid", lambda: 0)   # as on the Pi
     rig.start()
     rig.wait("clock")
     rig.hold(20, 230)
@@ -143,7 +149,7 @@ def test_power_off_needs_the_overlay(rig, monkeypatch):
     rig.wait("stats")
     rig.hold(20, 230)
     rig.thread.join(3)
-    assert rig.commands == [["sudo", "shutdown", "-h", "now"]]
+    assert rig.commands == [["shutdown", "-h", "now"]]
     # Nothing that could be read as "safe to unplug" is drawn before the command
     assert rig.labels()[-2:] == ["solid", "shutdown"]
 
@@ -330,7 +336,7 @@ def test_buttons_survive_garbage_collection_and_bounce(cfg):
     from gpiozero.pins.mock import MockFactory
     gpiozero.Device.pin_factory = MockFactory()
     events = queue.Queue()
-    assert w._start_button_threads(cfg, {}, lambda: events.put("k3"), lambda: events.put("k2"))
+    assert w._start_button_threads(cfg, lambda: events.put("k3"), lambda: events.put("k2"))
     gc.collect()
     k2, k3 = (gpiozero.Device.pin_factory.pin(n) for n in (23, 24))
     for _ in range(3):              # one press whose contacts bounce

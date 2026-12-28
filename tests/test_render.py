@@ -7,6 +7,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 import data
+from demo_pages import DEMO_PAGES
 import pages
 import page_layout
 import render
@@ -22,15 +23,15 @@ FONT = next((p for p in ("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
 def boxes(page_name):
     layout = page_layout.load_layout(FONT, 320, 240)
     info = {}
-    render.render_page_pil(setup_server._DEMO_PAGES[page_name], layout, _out=info)
+    render.render_page_pil(DEMO_PAGES[page_name], layout, _out=info)
     return info["line_centers"]
 
 
-@pytest.mark.parametrize("name", sorted(setup_server._DEMO_PAGES))
+@pytest.mark.parametrize("name", sorted(DEMO_PAGES))
 def test_demo_pages_render(name):
     layout = page_layout.load_layout(FONT, 320, 240)
     for rotate in (False, True):
-        frame = render.render_page_rgb565(setup_server._DEMO_PAGES[name], layout, rotate_180=rotate)
+        frame = render.render_page_rgb565(DEMO_PAGES[name], layout, rotate_180=rotate)
         assert len(frame) == 320 * 240 * 2
 
 

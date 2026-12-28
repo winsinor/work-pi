@@ -11,7 +11,6 @@ import glob
 import os
 import queue
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +23,7 @@ import config as cfg_module
 import setup_server
 import stats as stats_mod
 import touch as touch_mod
+import watchdog
 from data import (
     CalendarError, DataStore, SpotifyRateLimited,
     fetch_aqi, fetch_calendar, fetch_commute, fetch_spotify, fetch_weather,
@@ -39,20 +39,13 @@ from render import render_page_rgb565, render_sleep_frame, solid_frame
 from scrolling import calendar_needs_scroll, calendar_scroll_complete
 from spotify_page import prefetch_spotify_art
 
-_SPOTIFY_SCROLL_TICK = 0.067  # seconds between re-renders (≈15 fps)
+_ANIMATION_TICK_S = 0.067  # seconds between redraws of moving pages (≈15 fps)
 
-# Set True while the Spotify page is on screen; fetch threads back off to avoid GIL spikes
-_spotify_page_active: bool = False
+# Set while the Spotify page is on screen; the other fetch threads hold off so
+# they don't make its progress bar stutter.
+_spotify_on_screen = threading.Event()
 
 _ci_files_cache: dict = {"mtime": -1.0, "files": []}
-
-# Sleep mode: time.monotonic() of the last manual wake
-_sleep_woke_at: float = float("-inf")
-# Screensaver drift state — position offsets from screen centre and step direction
-_sleep_x_off: int = 0
-_sleep_y_off: int = 0
-_sleep_dx: int    = 20   # px per tick
-_sleep_dy: int    = 15
 
 # Gate that fetch threads wait on — cleared while fully asleep, set when awake.
 _fetch_gate = threading.Event()
@@ -69,6 +62,8 @@ _buttons: list = []
 _BUTTON_DEBOUNCE_S = 0.25
 
 _DEPLOY_TIMEOUT_S = 900
+
+_DEPLOY_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy")
 
 
 def _in_sleep_window(cfg: dict, now_dt) -> bool:
@@ -103,58 +98,79 @@ def _write_frame(data: bytes, fb_path: str):
         print(f"[fb] write failed: {exc}")
 
 
-# ── Shutdown ────────────────────────────────────────────────────────────────────────
+class Screen:
+    """The physical display: its size, rotation, framebuffer and current layout."""
 
-def _do_deploy(cfg: dict, layout: dict):
+    def __init__(self, cfg: dict):
+        display      = cfg["display"]
+        self.W       = display["width"]
+        self.H       = display["height"]
+        self.fb      = display["framebuffer"]
+        self.rotated = display.get("rotation", 0) == 180
+        self._font   = cfg_module.resolve_font_path(cfg)
+        self.reload_layout()
+
+    def reload_layout(self) -> None:
+        """Pick up layout-editor changes. Cheap when the file hasn't changed."""
+        self.layout = load_layout(self._font, display_w=self.W, display_h=self.H)
+
+    def write(self, frame: bytes) -> None:
+        _write_frame(frame, self.fb)
+
+    def show(self, page: dict) -> None:
+        self.write(render_page_rgb565(page, self.layout, rotate_180=self.rotated))
+
+
+# ── Deploy and shutdown ─────────────────────────────────────────────────────────────
+
+def _do_deploy(screen: Screen) -> None:
     print("[deploy] starting deploy from stats overlay…")
-    fb  = cfg["display"]["framebuffer"]
-    rot = cfg["display"].get("rotation", 0)
-
-    frame = render_page_rgb565(build_deploy_page(), layout, rotate_180=(rot == 180))
-    _write_frame(frame, fb)
-
-    # Launch the deploy script detached so it survives the 'systemctl restart'
-    # it issues at the end.  start_new_session puts it in its own process group
-    # so our SIGTERM doesn't propagate to it.
-    deploy_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy")
-    # Output goes to the journal so a failed deploy can be diagnosed.
-    proc = subprocess.Popen(
-        ["/bin/bash", deploy_script],
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-    )
-    # Block until the script finishes (normal path: the script's
-    # 'systemctl restart' kills us first and we never return).
+    screen.show(build_deploy_page())
+    # Run as its own systemd unit: the script ends by restarting this service,
+    # which would otherwise kill it too, and it needs to write outside the
+    # folders this service is limited to. Its output is in the journal under
+    # work-dashboard-deploy.
     try:
-        rc = proc.wait(timeout=_DEPLOY_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGTERM)
-        rc = "timeout"
-    if rc != 0:
-        print(f"[deploy] failed ({rc})")
-        _write_frame(render_page_rgb565(build_deploy_failed_page(), layout,
-                                        rotate_180=(rot == 180)), fb)
+        proc = subprocess.Popen(
+            ["systemd-run", "--unit=work-dashboard-deploy", "--collect", "--wait", "--quiet",
+             "/bin/bash", _DEPLOY_SCRIPT],
+            stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        result = str(exc)
+    else:
+        result = _wait_for(proc, _DEPLOY_TIMEOUT_S)
+    # Normally never reached: a successful deploy restarts this service.
+    if result != 0:
+        print(f"[deploy] failed ({result}) — see: journalctl -u work-dashboard-deploy")
+        screen.show(build_deploy_failed_page())
         time.sleep(6)
 
 
-def _do_shutdown(cfg: dict, layout: dict) -> bool:
+def _wait_for(proc: subprocess.Popen, timeout: float) -> int | str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        watchdog.ping()
+        try:
+            return proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    subprocess.run(["systemctl", "stop", "work-dashboard-deploy.service"])
+    return "timeout"
+
+
+def _do_shutdown(screen: Screen) -> bool:
     """Power off. Returns False if the shutdown command failed."""
     print("[shutdown] shutting down…")
-    W = cfg["display"]["width"]
-    H = cfg["display"]["height"]
-    fb = cfg["display"]["framebuffer"]
-    rot = cfg["display"].get("rotation", 0)
-
-    _write_frame(solid_frame(W, H, (80, 0, 0)), fb)
+    screen.write(solid_frame(screen.W, screen.H, (80, 0, 0)))
     time.sleep(1)
 
     # This frame stays on screen after the Pi halts. We can't signal "safe to
     # unplug" ourselves: the SD card is still being written after this process
     # is stopped. The Pi's activity LED is the only reliable sign.
-    frame = render_page_rgb565(build_shutdown_page(), layout, rotate_180=(rot == 180))
-    _write_frame(frame, fb)
+    screen.show(build_shutdown_page())
 
-    rc = subprocess.run(["sudo", "shutdown", "-h", "now"]).returncode
+    sudo = [] if os.geteuid() == 0 else ["sudo"]
+    rc = subprocess.run([*sudo, "shutdown", "-h", "now"]).returncode
     if rc != 0:
         print(f"[shutdown] command failed ({rc})")
         return False
@@ -164,9 +180,7 @@ def _do_shutdown(cfg: dict, layout: dict) -> bool:
 
 # ── GPIO buttons ───────────────────────────────────────────────────────────────────
 
-def _start_button_threads(cfg: dict, layout: dict,
-                           advance_fn,
-                           toggle_stats_fn) -> bool:
+def _start_button_threads(cfg: dict, advance_fn, toggle_stats_fn) -> bool:
     """Wire up GPIO buttons. Returns True if buttons initialised successfully."""
     btn_cfg = cfg.get("buttons", {})
     if not btn_cfg.get("enabled", True):
@@ -228,7 +242,7 @@ def _refresh_loop(name: str, cache, fetch, active=lambda: True) -> None:
     while True:
         _fetch_gate.wait()
         # Back off while the Spotify page animates, to avoid stutter
-        if not _spotify_page_active and time.monotonic() >= retry_at:
+        if not _spotify_on_screen.is_set() and time.monotonic() >= retry_at:
             try:
                 if active() and not cache.fresh():
                     cache.set(fetch())
@@ -298,24 +312,25 @@ def _wait_for_first_data(store: DataStore, timeout: float = 45) -> None:
 
 # ── Setup mode ────────────────────────────────────────────────────────────────────
 
-def _run_setup_mode(port: int, layout: dict, cfg: dict):
+def _run_setup_mode(port: int, screen: Screen) -> None:
     """Show setup URL on screen and block until config is saved."""
-    fb  = cfg["display"]["framebuffer"]
-    rot = cfg["display"].get("rotation", 0)
-
     # The network is often still coming up when we start, so keep checking the
     # address instead of leaving a wrong "WiFi not connected" on screen.
     shown = None
     while True:
+        watchdog.ping()
         ip = setup_server.start(port)
         if ip != shown:
             shown = ip
             print(f"[setup] open http://{ip}:{port} to configure")
-            _write_frame(render_page_rgb565(build_setup_page(ip, port), layout,
-                                            rotate_180=(rot == 180)), fb)
+            screen.show(build_setup_page(ip, port))
         if setup_server.config_saved.wait(timeout=10):
             break
     print("[setup] config saved — restarting")
+    _restart()
+
+
+def _restart() -> None:
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
@@ -373,253 +388,257 @@ def _dwell_for(page: dict, layout: dict, default: float) -> float:
         return max(1.0, float(default))
 
 
-def _drain(q: queue.Queue) -> None:
-    try:
-        while True:
-            q.get_nowait()
-    except queue.Empty:
-        pass
+class Dashboard:
+    """The display loop and everything that steers it."""
+
+    def __init__(self, cfg: dict, screen: Screen):
+        self.cfg    = cfg
+        self.screen = screen
+        self.store  = DataStore(cfg)
+        self.stats  = stats_mod.StatsMonitor()
+
+        # Touch and buttons run on other threads and only talk to the loop
+        # through this queue, which is what the loop waits on: +1/-1 change
+        # page, 0 means "state changed, look again".
+        self.inputs: queue.Queue[int] = queue.Queue()
+        self.stats_on = False
+        self.asleep   = False           # showing the sleep screensaver
+        self.woke_at  = float("-inf")   # time.monotonic() of the last manual wake
+
+        self.zzz      = [0, 0]          # screensaver offset from screen centre
+        self.zzz_step = [20, 15]        # px per redraw
+
+        self.index       = 0
+        self.current_key: str | None = None   # page to stay on when the list is rebuilt
+        self.page_since  = time.monotonic()
+
+    # ── Inputs (called from the touch and button threads) ─────────────────────
+    # While asleep nothing on screen is a control, so any input only wakes it.
+
+    def next_page(self) -> None:
+        self.inputs.put(+1)
+
+    def toggle_stats(self) -> None:
+        if self.asleep:
+            self.inputs.put(0)
+        else:
+            self._set_stats(not self.stats_on)
+
+    def on_tap(self, x: int, y: int) -> None:
+        if self.asleep:
+            self.inputs.put(0)
+        elif self.stats_on:
+            self._set_stats(False)
+        else:
+            self.inputs.put(+1 if x >= self.screen.W // 2 else -1)
+
+    def on_long_press(self, x: int, y: int) -> None:
+        W, H = self.screen.W, self.screen.H
+        if self.asleep:
+            self.inputs.put(0)
+        elif self.stats_on:
+            # Bottom zone is split: left half = Power Off, right half = Deploy.
+            if y >= int(H * stats_mod.POWEROFF_Y_FRAC):
+                (_deploy_req if x >= W // 2 else _shutdown_req).set()
+                self.inputs.put(0)
+        elif W // 3 <= x <= 2 * W // 3:
+            self._set_stats(True)
+
+    def _set_stats(self, on: bool) -> None:
+        self.stats_on = on
+        print(f"[stats] {'on' if on else 'off'}")
+        self.inputs.put(0)
+
+    # ── Startup ───────────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        _start_button_threads(self.cfg, self.next_page, self.toggle_stats)
+        _start_fetch_threads(self.store)
+        device = touch_mod.find_touch_device(self.cfg)
+        if device:
+            touch_mod.start_touch(device, self.screen.W, self.screen.H, self.cfg,
+                                  self.on_tap, self.on_long_press)
+        else:
+            print("[touch] no touch device found — touch disabled")
+        threading.Thread(target=self._restart_when_saved, daemon=True).start()
+
+        self.screen.show(build_loading_page())
+        print("[main] waiting for first data fetch…")
+        _wait_for_first_data(self.store)
+
+    def _restart_when_saved(self) -> None:
+        """Apply settings saved in the web UI. Most are read only once, at startup."""
+        setup_server.config_saved.wait()
+        print("[config] settings saved via web UI — restarting to apply")
+        # Restarting closes the listening socket at once; without a pause the
+        # browser's save request is cut off and it reports "Save failed".
+        time.sleep(1.2)
+        try:
+            self.screen.show(build_loading_page())
+        except Exception as exc:
+            print(f"[config] pre-restart frame failed: {exc}")
+        _restart()
+
+    # ── Loop ──────────────────────────────────────────────────────────────────
+
+    def run(self) -> None:
+        self.start()
+        self.page_since = time.monotonic()
+        while self.step():
+            pass
+
+    def step(self) -> bool:
+        """Draw what's due and wait for input or the next redraw. False = powering off."""
+        watchdog.ping()
+        # Requested from the stats overlay but handled here, so that nothing
+        # else can draw over the status screen.
+        if _deploy_req.is_set():
+            _deploy_req.clear()
+            _do_deploy(self.screen)
+            self.stats_on = False
+        if _shutdown_req.is_set():
+            _shutdown_req.clear()
+            if _do_shutdown(self.screen):
+                return False
+            self.stats_on = False
+
+        self.screen.reload_layout()
+        if self._should_sleep():
+            self._sleep_step()
+            return True
+        self.asleep = False
+        _fetch_gate.set()
+
+        if self.stats_on:
+            self._stats_step()
+        else:
+            self._page_step()
+        return True
+
+    def _wait(self, timeout: float) -> int | None:
+        """The next input, or None if nothing happened in time."""
+        try:
+            return self.inputs.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def _discard_inputs(self) -> None:
+        while not self.inputs.empty():
+            self.inputs.get_nowait()
+
+    def _should_sleep(self) -> bool:
+        awake_s = self.cfg.get("sleep", {}).get("wake_minutes", 60) * 60
+        return (_in_sleep_window(self.cfg, local_now(self.cfg))
+                and time.monotonic() - self.woke_at >= awake_s)
+
+    def _sleep_step(self) -> None:
+        _fetch_gate.clear()   # no network use while asleep
+        _spotify_on_screen.clear()
+        self.asleep   = True
+        self.stats_on = False   # never leave its hidden buttons armed
+        # Drift "zzz" around the screen, bouncing at the limits
+        for axis, limit in enumerate((60, 40)):
+            self.zzz[axis] += self.zzz_step[axis]
+            if abs(self.zzz[axis]) >= limit:
+                self.zzz_step[axis] = -self.zzz_step[axis]
+                self.zzz[axis] = max(-limit, min(limit, self.zzz[axis]))
+        screen = self.screen
+        screen.write(render_sleep_frame(screen.W, screen.H, *self.zzz,
+                                        rotate_180=screen.rotated, layout=screen.layout))
+        if self._wait(30) is not None:
+            self.woke_at = time.monotonic()
+            self._discard_inputs()
+            self.store.display.fetched_at = 0.0
+
+    def _stats_step(self) -> None:
+        _spotify_on_screen.clear()
+        try:
+            self.screen.write(stats_mod.render_stats_rgb565(
+                self.stats, self.screen.W, self.screen.H, self.screen.rotated))
+        except Exception as exc:
+            print(f"[stats] {exc!r}")
+        if self._wait(2) is not None:
+            self._discard_inputs()   # page changes don't apply under the overlay
+        self.page_since = time.monotonic()   # give the page its full dwell afterwards
+
+    def _pages(self) -> list[dict]:
+        try:
+            return list(get_display(self.store).get("pages") or []) + _custom_image_pages(self.cfg)
+        except Exception as exc:
+            print(f"[pages] {exc!r}")
+            return []
+
+    def _go_to(self, index: int, keys: list[str]) -> None:
+        self.index       = index % len(keys)
+        self.current_key = keys[self.index]
+        self.page_since  = time.monotonic()
+
+    def _page_step(self) -> None:
+        pages = self._pages()
+        if not pages:
+            _spotify_on_screen.clear()
+            self._wait(1)
+            return
+
+        # The list changes as pages come and go (Spotify, commute). Stay on the
+        # page we meant to show; if it's gone, its position holds the next one.
+        keys = [_page_key(p) for p in pages]
+        if self.current_key in keys:
+            self.index = keys.index(self.current_key)
+        else:
+            self._go_to(self.index, keys)
+
+        page = pages[self.index]
+        name = page.get("_name", "")
+        if name == "spotify":
+            _spotify_on_screen.set()
+        else:
+            _spotify_on_screen.clear()
+        try:
+            self.screen.show(page)
+        except Exception as exc:
+            print(f"[render] {name}: {exc!r}")
+
+        dwell     = _dwell_for(page, self.screen.layout, self.cfg["display"].get("page_dwell_s", 8))
+        scrolling = name == "calendar" and calendar_needs_scroll() and not calendar_scroll_complete()
+        if scrolling:
+            dwell *= 3   # let a long title finish
+        animated = scrolling or name == "spotify"
+        if animated:
+            redraw_in = _ANIMATION_TICK_S
+        else:
+            # Redraw on the minute so the clock and countdowns are never behind
+            now       = local_now(self.cfg)
+            redraw_in = 60 - now.second - now.microsecond / 1e6 + 0.05
+
+        time_left = dwell - (time.monotonic() - self.page_since)
+        step = self._wait(max(0.01, min(redraw_in, time_left)))
+        if step == 0:
+            return   # state changed (stats, deploy, …) — re-evaluate
+        if step is None and time.monotonic() - self.page_since >= dwell:
+            step = 1
+        if step:
+            self._go_to(self.index + step, keys)
+        elif animated:
+            return   # keep the same page object so render caches stay warm
+        self.store.display.fetched_at = 0.0
 
 
 def main():
+    watchdog.start()
     _hide_console_cursor()
     cfg = cfg_module.load()
     cfg_module.remember_good()
 
     # Always start the setup server (enables reconfiguration at any time)
-    setup_server.start(cfg.get("setup_port", 8080))
+    port = cfg.get("setup_port", 8080)
+    setup_server.start(port)
 
-    W   = cfg["display"]["width"]
-    H   = cfg["display"]["height"]
-    fb  = cfg["display"]["framebuffer"]
-    rot = cfg["display"].get("rotation", 0)
-    default_dwell = cfg["display"].get("page_dwell_s", 8)
-    font_path = cfg_module.resolve_font_path(cfg)
-
-    global _spotify_page_active, _sleep_woke_at, _sleep_x_off, _sleep_y_off, _sleep_dx, _sleep_dy
-
-    layout = load_layout(font_path, display_w=W, display_h=H)
-
-    if not cfg_module.is_complete(cfg):
-        _run_setup_mode(cfg.get("setup_port", 8080), layout, cfg)
-        return
-
-    store = DataStore(cfg)
-
-    # ── Stats monitor (always running) ────────────────────────────────────────
-    _stats_mon    = stats_mod.StatsMonitor()
-    _stats_active = False
-    _asleep_now   = False   # screen is showing the sleep screensaver
-
-    # ── Input queue (touch + GPIO buttons share it) ───────────────────────────
-    # Every input puts something here, because the main loop spends its time
-    # waiting on it: +1/-1 change page, 0 means "state changed, look again".
-    _nav_q: queue.Queue[int] = queue.Queue()
-
-    def _set_stats(on: bool) -> None:
-        nonlocal _stats_active
-        _stats_active = on
-        print(f"[stats] {'on' if on else 'off'}")
-        _nav_q.put(0)
-
-    def _toggle_stats():
-        if _asleep_now:
-            _nav_q.put(0)   # any input just wakes the display
-        else:
-            _set_stats(not _stats_active)
-
-    # K3 puts directly into the nav queue — an intermediate Event coalesced
-    # rapid presses (set/clear race dropped every second press).
-    _start_button_threads(cfg, layout, lambda: _nav_q.put(+1), _toggle_stats)
-    _start_fetch_threads(store)
-
-    # ── Touch callbacks ───────────────────────────────────────────────────────
-    # While asleep nothing on screen is a control, so any touch only wakes it.
-    def _on_tap(sx: int, sy: int) -> None:
-        if _asleep_now:
-            _nav_q.put(0)
-        elif _stats_active:
-            _set_stats(False)
-        else:
-            _nav_q.put(+1 if sx >= W // 2 else -1)
-
-    def _on_long_press(sx: int, sy: int) -> None:
-        if _asleep_now:
-            _nav_q.put(0)
-        elif _stats_active:
-            # Bottom zone is split: left half = Power Off, right half = Deploy.
-            if sy >= int(H * stats_mod.POWEROFF_Y_FRAC):
-                (_deploy_req if sx >= W // 2 else _shutdown_req).set()
-                _nav_q.put(0)
-        elif W // 3 <= sx <= 2 * W // 3:
-            _set_stats(True)
-
-    _touch_dev = touch_mod.find_touch_device(cfg)
-    if _touch_dev:
-        touch_mod.start_touch(_touch_dev, W, H, cfg, _on_tap, _on_long_press)
+    screen = Screen(cfg)
+    if cfg_module.is_complete(cfg):
+        Dashboard(cfg, screen).run()
     else:
-        print("[touch] no touch device found — touch disabled")
-
-    # ── Live config apply ─────────────────────────────────────────────────────
-    # In normal (already-configured) mode nothing else waits on config_saved, so
-    # settings saved from the web UI would otherwise sit unused until a manual
-    # restart — most of config.json is captured once at startup (W/H/fb/rotation/
-    # font/GPIO pins, DataStore TTLs, fetch intervals). Watch the event and
-    # re-exec so every save is applied cleanly, the same way setup mode does.
-    def _config_restart_watcher():
-        setup_server.config_saved.wait()
-        print("[config] settings saved via web UI — restarting to apply")
-        # Give the HTTP response time to fully reach the browser before we
-        # replace the process. os.execv closes the listening socket instantly,
-        # so without this pause the save POST (and any in-flight request) gets
-        # reset and the UI shows a spurious "Save failed" / "load failed".
-        time.sleep(1.2)
-        try:
-            _lf = render_page_rgb565(
-                build_loading_page(),
-                load_layout(font_path, display_w=W, display_h=H),
-                rotate_180=(rot == 180))
-            _write_frame(_lf, fb)
-        except Exception as exc:
-            print(f"[config] pre-restart frame failed: {exc}")
-        os.execv(sys.executable, [sys.executable] + sys.argv)
-
-    threading.Thread(target=_config_restart_watcher, daemon=True).start()
-
-    # ── Initial loading screen ────────────────────────────────────────────────
-    loading_frame = render_page_rgb565(build_loading_page(), layout, rotate_180=(rot == 180))
-    _write_frame(loading_frame, fb)
-
-    print("[main] waiting for first data fetch…")
-    _wait_for_first_data(store)
-
-    idx = 0
-    current_key: str | None = None   # page to stay on when the list is rebuilt
-    _page_entered = time.monotonic()
-    while True:
-        # Deploy / power-off requested from the stats overlay — handled on the
-        # main thread so nothing else can overwrite the status screen.
-        if _deploy_req.is_set():
-            _deploy_req.clear()
-            _do_deploy(cfg, layout)
-            # Normally never reached (service is restarted by deploy script).
-            _stats_active = False
-
-        if _shutdown_req.is_set():
-            _shutdown_req.clear()
-            if _do_shutdown(cfg, layout):
-                return
-            _stats_active = False
-
-        layout = load_layout(font_path, display_w=W, display_h=H)
-
-        # ── Sleep mode ────────────────────────────────────────────────────────
-        _now_dt = local_now(cfg)
-        _asleep = _in_sleep_window(cfg, _now_dt)
-        _wake_s = cfg.get("sleep", {}).get("wake_minutes", 60) * 60
-        _manually_awake = (time.monotonic() - _sleep_woke_at) < _wake_s
-        if _asleep and not _manually_awake:
-            _fetch_gate.clear()  # pause all background fetching while asleep
-            _spotify_page_active = False
-            _asleep_now   = True
-            _stats_active = False   # never leave its hidden buttons armed
-            # Bounce "zzz" around the screen (screensaver drift, ≈30s per step)
-            _sleep_x_off += _sleep_dx
-            _sleep_y_off += _sleep_dy
-            if abs(_sleep_x_off) >= 60:
-                _sleep_dx = -_sleep_dx
-                _sleep_x_off = max(-60, min(60, _sleep_x_off))
-            if abs(_sleep_y_off) >= 40:
-                _sleep_dy = -_sleep_dy
-                _sleep_y_off = max(-40, min(40, _sleep_y_off))
-            _write_frame(render_sleep_frame(W, H, _sleep_x_off, _sleep_y_off,
-                                            rotate_180=(rot == 180), layout=layout), fb)
-            try:
-                _nav_q.get(timeout=30)
-                _sleep_woke_at = time.monotonic()
-                _drain(_nav_q)
-                store.display.fetched_at = 0.0
-            except queue.Empty:
-                pass
-            continue
-
-        _asleep_now = False
-        _fetch_gate.set()  # resume fetching — awake or manually woken
-
-        # ── Stats overlay ─────────────────────────────────────────────────────
-        if _stats_active:
-            _spotify_page_active = False   # release the hold on other fetches
-            try:
-                _write_frame(stats_mod.render_stats_rgb565(_stats_mon, W, H, rot == 180), fb)
-            except Exception as exc:
-                print(f"[stats] {exc!r}")
-            try:
-                _nav_q.get(timeout=2)
-                _drain(_nav_q)   # page changes don't apply under the overlay
-            except queue.Empty:
-                pass
-            _page_entered = time.monotonic()   # give the page its full dwell afterwards
-            continue
-
-        # ── Pages ─────────────────────────────────────────────────────────────
-        try:
-            pages = list(get_display(store).get("pages") or []) + _custom_image_pages(cfg)
-        except Exception as exc:
-            print(f"[pages] {exc!r}")
-            pages = []
-        if not pages:
-            _spotify_page_active = False
-            try:
-                _nav_q.get(timeout=1)
-            except queue.Empty:
-                pass
-            continue
-
-        # The list changes as pages come and go (Spotify, commute). Stay on the
-        # page we meant to show; if it's gone, its position holds the next one.
-        keys = [_page_key(p) for p in pages]
-        if current_key in keys:
-            idx = keys.index(current_key)
-        else:
-            idx %= len(pages)
-            current_key   = keys[idx]
-            _page_entered = time.monotonic()
-
-        page  = pages[idx]
-        name  = page.get("_name", "")
-        dwell = _dwell_for(page, layout, default_dwell)
-        _spotify_page_active = (name == "spotify")
-        try:
-            _write_frame(render_page_rgb565(page, layout, rotate_180=(rot == 180)), fb)
-        except Exception as exc:
-            print(f"[render] {name}: {exc!r}")
-
-        scrolling = (name == "calendar" and calendar_needs_scroll()
-                     and not calendar_scroll_complete())
-        # A title still scrolling gets up to 3× the dwell to finish.
-        remaining = (dwell * 3 if scrolling else dwell) - (time.monotonic() - _page_entered)
-
-        if name == "spotify" or scrolling:
-            wait = _SPOTIFY_SCROLL_TICK   # progress bar / marquee animation
-        else:
-            # Redraw on the minute so the clock and countdowns are never behind
-            now  = local_now(cfg)
-            wait = 60 - now.second - now.microsecond / 1e6 + 0.05
-        step = 0
-        try:
-            step = _nav_q.get(timeout=max(0.01, min(wait, remaining)))
-            if step == 0:
-                continue   # state changed (stats, deploy, …) — re-evaluate
-        except queue.Empty:
-            if time.monotonic() - _page_entered >= (dwell * 3 if scrolling else dwell):
-                step = 1
-            elif wait == _SPOTIFY_SCROLL_TICK:
-                continue   # animation tick — keep the page object so caches stay warm
-        if step:
-            idx = (idx + step) % len(pages)
-            current_key   = keys[idx]
-            _page_entered = time.monotonic()
-        store.display.fetched_at = 0.0
+        _run_setup_mode(port, screen)
 
 
 if __name__ == "__main__":
