@@ -91,6 +91,7 @@ sudo evtest /dev/input/event4
 | `setup/index.html` | Setup web UI (Wi-Fi, location, API keys, Spotify, Navidrome, display, GPIO, etc.) |
 | `editor/work/` | Layout editor (HTML + JS + CSS) |
 | `deploy` | One-liner update script: git pull + rsync + restart |
+| `backup-usb` | Saves the install dir and key system files to a USB drive; `--restore` puts back config, layout, custom images and the Spotify logo. Linked into `/usr/local/bin` by `install.sh` and `deploy` |
 | `auto-deploy.sh` | Optional auto-deploy script (systemd timer, every 2 min). **Disabled by default** — its `git fetch` rewrites `.git` each run; use `deploy` instead, or enable `auto-deploy.timer` |
 | `harden.sh` | SD-card / power-loss hardening (swap→zram, volatile logs, masked timers, gpu_mem, noatime) — idempotent, reversible, `--dry-run` |
 | `config.json` | Operational config — **gitignored, never commit** |

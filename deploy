@@ -69,6 +69,9 @@ fi
 echo "==> Merging new layout entries …"
 sudo python3 "$REPO/merge_layout.py" "$REPO/work_layout.json" "$INSTALL_DIR/work_layout.json"
 
+# Commands added since install.sh was last run.
+sudo ln -sf "$REPO/backup-usb" /usr/local/bin/backup-usb
+
 # ── systemd unit ──────────────────────────────────────────────────────────────
 
 UNIT="/etc/systemd/system/$SERVICE.service"

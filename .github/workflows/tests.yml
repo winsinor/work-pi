@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: pipx run ruff check --select F,B --ignore B905 .
-      - run: shellcheck -S warning deploy *.sh tests/*.sh
+      - run: shellcheck -S warning deploy backup-usb *.sh tests/*.sh
       - run: node --check editor/work/app.js
 
   service:

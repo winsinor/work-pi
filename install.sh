@@ -197,6 +197,9 @@ info "==> Installing 'deploy' command …"
 ln -sf "$SCRIPT_DIR/deploy" /usr/local/bin/deploy
 chmod +x "$SCRIPT_DIR/deploy"
 green "    'deploy' available system-wide"
+ln -sf "$SCRIPT_DIR/backup-usb" /usr/local/bin/backup-usb
+chmod +x "$SCRIPT_DIR/backup-usb"
+green "    'backup-usb' available system-wide"
 
 # ── auto-deploy timer (pull from GitHub every 2 min, restart only on changes) ─
 info "==> Installing auto-deploy timer …"

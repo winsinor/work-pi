@@ -33,10 +33,11 @@ First-time setup is done through a web UI served by the Pi itself.
 8. [Pages and what triggers them](#pages-and-what-triggers-them)
 9. [Layout customisation](#layout-customisation)
 10. [Configuration reference](#configuration-reference)
-11. [GPIO buttons](#gpio-buttons)
-12. [Touch navigation](#touch-navigation)
-13. [Getting your API key and calendar URL](#getting-your-api-key-and-calendar-url)
-13. [Troubleshooting](#troubleshooting)
+11. [Backing up to a USB drive](#backing-up-to-a-usb-drive)
+12. [GPIO buttons](#gpio-buttons)
+13. [Touch navigation](#touch-navigation)
+14. [Getting your API key and calendar URL](#getting-your-api-key-and-calendar-url)
+15. [Troubleshooting](#troubleshooting)
     - [Display stays black](#display-stays-black)
     - [Image is upside down](#image-is-upside-down)
     - [Setup UI not reachable](#setup-ui-not-reachable)
@@ -49,7 +50,7 @@ First-time setup is done through a web UI served by the Pi itself.
     - [System clock is wrong](#system-clock-is-wrong)
     - [Weather icons show fallback](#weather-icons-show-a-genericbuilt-in-fallback-instead-of-the-svg-icons)
     - [OSError: Address already in use](#setup-oserror-errno-98-address-already-in-use)
-14. [Data sources](#data-sources)
+16. [Data sources](#data-sources)
 
 ---
 
@@ -784,6 +785,30 @@ See `config.example.json` for a fully annotated template.
 | `holiday_keywords` | `["holiday"]` | Calendar event keywords for Holiday mode |
 | `setup_port` | `8080` | Port for the web config UI |
 | `display_cache_s` | `60` | How long to cache the assembled display before rebuilding |
+
+---
+
+## Backing up to a USB drive
+
+Plug a USB drive into the Pi, then over SSH:
+
+```bash
+backup-usb
+```
+
+It saves the dashboard folder (settings, layout, custom images) and the Pi's Wi-Fi
+and boot settings to `work-pi-backups` on the drive, checks the copy, and says when
+it's safe to unplug. Other files on the drive are left alone. The backup contains
+your passwords and API keys, so keep the drive somewhere safe.
+
+To move to a new SD card, run `install.sh` on it first, then plug the drive in and run:
+
+```bash
+backup-usb --restore
+```
+
+That puts back the settings, layout and images from the newest backup. The Wi-Fi and
+boot settings are in the file for reference, but aren't restored automatically.
 
 ---
 
