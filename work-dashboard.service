@@ -26,6 +26,7 @@ NoNewPrivileges=yes
 # Everything is read-only except the install folder, and the NetworkManager
 # folder that WiFi setup removes a file from. Deploying runs outside this service.
 ProtectSystem=strict
+ProtectHome=read-only
 ReadWritePaths=/home/pi/work-dashboard -/etc/NetworkManager/conf.d
 InaccessiblePaths=-/home/pi/.ssh -/root/.ssh -/etc/shadow
 PrivateTmp=yes
