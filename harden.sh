@@ -6,7 +6,7 @@
 # The dashboard itself is already nearly read-only at runtime (frames go to
 # /dev/fb1, all data is cached in RAM, config/layout are written only on user
 # action and atomically). So this script targets the OS-level write sources:
-# swap, system logging, the apt/man-db background timers, and atime updates —
+# swap, system logging, the apt/man-db timers, hourly clock saves, and atime updates —
 # plus it reclaims GPU RAM so going swap-light is safe.
 #
 # Properties:
@@ -136,6 +136,29 @@ for unit in apt-daily.timer apt-daily-upgrade.timer man-db.timer; do
 done
 echo
 
+# The Pi has no clock chip, so fake-hwclock saves the time to the card every hour
+# and at shutdown. Only the hourly save is stopped. After a power cut the clock
+# starts from the last clean shutdown until the network time arrives.
+log "Hourly clock save (fake-hwclock)"
+CLOCK_TIMER=fake-hwclock-save.timer            # Debian 13 on
+CLOCK_CRON=/etc/cron.hourly/fake-hwclock       # Debian 12 and earlier
+clock_state="$(systemctl is-enabled "$CLOCK_TIMER" 2>/dev/null)"
+case "$clock_state" in
+    enabled|disabled)
+        run systemctl mask --now "$CLOCK_TIMER"
+        ok "masked $CLOCK_TIMER (the time is still saved at shutdown)" ;;
+    masked) skip "$CLOCK_TIMER already masked" ;;
+esac
+if [ -x "$CLOCK_CRON" ]; then
+    run chmod -x "$CLOCK_CRON"
+    ok "turned off $CLOCK_CRON (the time is still saved at shutdown)"
+elif [ -e "$CLOCK_CRON" ]; then
+    skip "$CLOCK_CRON already off"
+elif [ "$clock_state" != enabled ] && [ "$clock_state" != disabled ] && [ "$clock_state" != masked ]; then
+    skip "fake-hwclock not installed"
+fi
+echo
+
 # ── 4. reclaim GPU RAM (no HDMI display attached) ──────────────────────────────
 log "GPU memory"
 CONFIG_TXT=/boot/config.txt
@@ -218,11 +241,12 @@ fi
 echo
 echo "  NOT done by this script (deliberately):"
 echo "    - Read-only SD / overlay root  (separate, riskier — see CLAUDE.md)"
-echo "    - fake-hwclock writes           (need a DS3231 RTC to remove; also fixes boot clock)"
+echo "    - clock save at shutdown        (needed without a DS3231 RTC, which also fixes the boot clock)"
 echo "    - auto-deploy git-fetch churn   (lengthen auto-deploy.timer or disable it)"
 echo
 echo "  To reverse: restore any *.harden.bak files, delete"
 echo "    /etc/systemd/journald.conf.d/harden.conf, 'systemctl unmask' the timers,"
+echo "    'chmod +x /etc/cron.hourly/fake-hwclock' if it exists,"
 echo "    re-enable dphys-swapfile/rsyslog, then reboot."
 echo
 if [ "$REBOOT" = 1 ] && [ "$DRY_RUN" != 1 ]; then

@@ -391,9 +391,10 @@ so the wear/corruption risk is almost entirely **OS-level**. `harden.sh` targets
 - **swap → zram** (compressed RAM swap, no card writes); reclaims `gpu_mem` (no HDMI) so swap-light is safe on 512MB
 - **journald `Storage=volatile`** (RAM, capped) + disables `rsyslog` — logs stop hitting the card
 - **masks** `apt-daily{,-upgrade}.timer` and `man-db.timer` (periodic write/wakeup churn)
+- **stops the hourly `fake-hwclock` save** (timer or cron script, depending on the OS version); the save at shutdown stays, as the Pi has no RTC
 - **`noatime`** on root + **`/tmp` on tmpfs**
 
-Idempotent, backs up every edited file to `<file>.harden.bak`, supports `--dry-run`, never reboots on its own. It deliberately does **not** make the card read-only (separate, riskier — overlay root + `rw`/`ro` toggling), remove `fake-hwclock` writes (needs a DS3231 RTC, which also fixes the cold-boot clock), or change the `auto-deploy.timer` git-fetch cadence (every 2 min rewrites `.git/FETCH_HEAD` — lengthen or disable for fewer writes).
+Idempotent, backs up every edited file to `<file>.harden.bak`, supports `--dry-run`, never reboots on its own. It deliberately does **not** make the card read-only (separate, riskier — overlay root + `rw`/`ro` toggling), remove the `fake-hwclock` save at shutdown (needs a DS3231 RTC, which also fixes the cold-boot clock), or change the `auto-deploy.timer` git-fetch cadence (every 2 min rewrites `.git/FETCH_HEAD` — lengthen or disable for fewer writes).
 
 ## Known Pi environment gotchas
 
