@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]   # what the Pi runs, and a current one
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-freefont-ttf
+      - run: grep -v RPi.GPIO requirements.txt | pip install -r /dev/stdin pytest pytest-xdist
+      - run: python -m pytest tests -n 4
+
+  lint:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: pipx run ruff check --select F,B --ignore B905 .
+      - run: shellcheck -S warning deploy *.sh tests/*.sh
+      - run: node --check editor/work/app.js
+
+  service:
+    name: Service on real systemd
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: sudo apt-get update -q && sudo apt-get install -yq fonts-freefont-ttf python3-pip rsync
+      - run: grep -v RPi.GPIO requirements.txt | sudo /usr/bin/python3 -m pip install -r /dev/stdin
+      - run: sudo bash tests/service_test.sh

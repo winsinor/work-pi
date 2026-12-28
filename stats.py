@@ -190,7 +190,7 @@ def _fmt_uptime(s: float) -> str:
 
 
 def _fmt_bytes(n: float) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
+    for unit in ("B", "KB", "MB"):
         if n < 1024:
             return f"{n:.1f} {unit}"
         n /= 1024
@@ -264,7 +264,7 @@ def render_stats_rgb565(monitor: StatsMonitor, W: int, H: int,
     draw.text((4, y_up), f"UPTIME {_fmt_uptime(d.get('uptime_s', 0))}",
               fill=(160, 160, 160), font=f_info)
 
-    # Bottom zone: Deploy (left) | Power Off (right), split at W//2
+    # Bottom zone: Power Off (left) | Deploy (right), split at W//2
     py  = int(H * POWEROFF_Y_FRAC)
     mid = W // 2
     draw.line([(0, py - 2), (W, py - 2)], fill=(60, 60, 60))

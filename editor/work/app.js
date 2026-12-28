@@ -9,11 +9,11 @@ const PAGE_NAMES = ["clock","forecast","calendar","commute","wfh","ooo","holiday
 const PAGE_LABELS = {
   clock:"Clock", forecast:"Forecast", calendar:"Calendar",
   commute:"Commute", wfh:"WFH", ooo:"OOO", holiday:"Holiday",
-  travel:"Travel", spotify:"Spotify",
+  travel:"Travel", spotify:"Now Playing",
 };
 
 const CALENDAR_DRIVEN_PAGES = ["wfh","ooo","holiday","travel"];
-const MARQUEE_PAGES          = ["spotify","calendar"];
+const MARQUEE_PAGES          = ["calendar"];
 
 // ── State ──────────────────────────────────────────────────────────────────
 

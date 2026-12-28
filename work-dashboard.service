@@ -2,21 +2,46 @@
 Description=Work Dashboard Display
 After=network.target
 
+# `deploy` keeps the installed copy of this file up to date. For your own
+# settings use: sudo systemctl edit work-dashboard
+
 [Service]
 Type=simple
-User=root
 WorkingDirectory=/home/pi/work-dashboard
 ExecStart=/usr/bin/python3 /home/pi/work-dashboard/work_display.py
-# Uncomment if the screen is upside-down before you can reach the setup UI:
-#Environment=DISPLAY_ROTATION=180
 Restart=always
 RestartSec=10
-# Root is required so nmcli can manage WiFi from the setup web UI.
-# If you don't need WiFi management, you can run as 'pi' and add
-# the pi user to the 'netdev' group instead:
-#   User=pi
-#   ExecStart=... (same)
-# then: sudo usermod -aG netdev pi
+
+# The display loop checks in every few seconds (watchdog.py). If it hasn't for
+# this long the screen is frozen, so systemd kills and restarts the service.
+# Starting up on a Pi 1 takes most of a minute, so keep this generous.
+WatchdogSec=300
+NotifyAccess=main
+LimitCORE=0
+
+# Root is needed for the framebuffer, touch, GPIO, WiFi setup, the time zone and
+# power off. The rest limits what a bug in the web server could do with it.
+User=root
+NoNewPrivileges=yes
+# Everything is read-only except the install folder, and the NetworkManager
+# folder that WiFi setup removes a file from. Deploying runs outside this service.
+ProtectSystem=strict
+ReadWritePaths=/home/pi/work-dashboard -/etc/NetworkManager/conf.d
+InaccessiblePaths=-/home/pi/.ssh -/root/.ssh -/etc/shadow
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=~CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_PTRACE CAP_SYS_MODULE CAP_SYSLOG CAP_MKNOD CAP_SETFCAP
+# Left out on purpose, because they would break something:
+#   ProtectKernelTunables, ProtectClock, PrivateDevices, DeviceAllow — GPIO, framebuffer
+#   MemoryDenyWriteExecute — numpy and cairo
 
 [Install]
 WantedBy=multi-user.target

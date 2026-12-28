@@ -1,12 +1,12 @@
-"""Spotify now-playing page: album art, track details and a live progress bar."""
+"""Now-playing page for Spotify and Navidrome: album art, track details and a live progress bar."""
 from __future__ import annotations
 
 import io
 import os
 import re
 import time
+from typing import Callable
 
-import requests
 from PIL import Image, ImageDraw, ImageOps
 
 import drawing
@@ -19,40 +19,38 @@ _BASE = os.path.dirname(os.path.abspath(__file__))
 
 # ── Album art ─────────────────────────────────────────────────────────────────────
 #
-# prefetch_spotify_art() downloads on the Spotify thread. Rendering only ever
-# reads the cache, so a slow image server can't freeze the display.
+# prefetch_art() runs on the fetch threads. Rendering only ever reads the cache,
+# so a slow image server can't freeze the display.
 
 ART_PX       = 150             # size kept in the cache, and the most the page uses
-_ART_RETRY_S = 60.0            # back off this long before retrying a failed URL
-_art_cache: dict = {}          # url → PIL Image, ART_PX square
-_art_fail_at: dict = {}        # url → monotonic time of last failed fetch
+_ART_RETRY_S = 60.0            # back off this long before retrying a failed download
+_art_cache: dict = {}          # track["art"] → PIL Image, ART_PX square
+_art_fail_at: dict = {}        # track["art"] → monotonic time of last failed download
 
 
-def prefetch_spotify_art(url: str) -> None:
-    """Download and cache album art. Call before the page is due on screen."""
-    if not url or url in _art_cache:
+def prefetch_art(art: str | None, download: Callable[[str], bytes]) -> None:
+    """Get album art ready to draw, unless it's cached or failed very recently."""
+    if not art or art in _art_cache:
         return
-    if time.monotonic() - _art_fail_at.get(url, float("-inf")) < _ART_RETRY_S:
+    if time.monotonic() - _art_fail_at.get(art, float("-inf")) < _ART_RETRY_S:
         return
     try:
-        r = requests.get(url, timeout=6)
-        r.raise_for_status()
-        img = Image.open(io.BytesIO(r.content)).convert("RGB")
+        img = Image.open(io.BytesIO(download(art))).convert("RGB")
         img = ImageOps.fit(img, (ART_PX, ART_PX), Image.LANCZOS)
     except Exception as exc:
-        print(f"[spotify] album art unavailable: {type(exc).__name__}")
+        print(f"[now playing] album art unavailable: {type(exc).__name__}")
         if len(_art_fail_at) >= 30:
             _art_fail_at.clear()
-        _art_fail_at[url] = time.monotonic()
+        _art_fail_at[art] = time.monotonic()
         return
     if len(_art_cache) >= 30:
         _art_cache.clear()
-    _art_cache[url] = img
-    _art_fail_at.pop(url, None)
+    _art_cache[art] = img
+    _art_fail_at.pop(art, None)
 
 
-def _cached_art(url: str | None, size: int) -> "Image.Image | None":
-    img = _art_cache.get(url) if url else None
+def _cached_art(art: str | None, size: int) -> "Image.Image | None":
+    img = _art_cache.get(art) if art else None
     if img is None or img.size == (size, size):
         return img
     return img.resize((size, size), Image.LANCZOS)
@@ -102,6 +100,12 @@ def _draw_spotify_icon(draw, x: int, y: int, size: int, green):
         draw.arc(bb, start=265, end=325, fill=(255, 255, 255), width=w)
 
 
+def _draw_record_icon(draw, x: int, y: int, size: int, color):
+    """A simple record, for Navidrome."""
+    for inset, fill in ((0, color), (size // 5, (255, 255, 255)), (size * 2 // 5, color)):
+        draw.ellipse([x + inset, y + inset, x + size - 1 - inset, y + size - 1 - inset], fill=fill)
+
+
 _ARTIST_SPLIT_RE = re.compile(r',| feat\.?| ft\.?| \(feat', re.IGNORECASE)
 
 def _primary_artist(artist: str) -> str:
@@ -110,7 +114,7 @@ def _primary_artist(artist: str) -> str:
     return artist[:m.start()].strip() if m else artist
 
 
-_spotify_progress: dict = {"track": "", "base_ms": 0, "received_at": 0.0, "last_api_ms": -1}
+_progress: dict = {"track": "", "base_ms": 0, "received_at": 0.0, "last_api_ms": -1}
 
 
 def _interpolate_progress(track: str, progress_ms: int, duration_ms: int) -> int:
@@ -123,7 +127,7 @@ def _interpolate_progress(track: str, progress_ms: int, duration_ms: int) -> int
     For a constant progress_ms we just interpolate forward indefinitely.
     """
     now = time.time()
-    sp  = _spotify_progress
+    sp  = _progress
     if track != sp["track"] or sp["received_at"] == 0.0:
         sp.update(track=track, base_ms=progress_ms, received_at=now, last_api_ms=progress_ms)
     elif progress_ms != sp["last_api_ms"]:
@@ -165,7 +169,8 @@ def _wrap_title(draw, track: str, max_w: int, layout: dict):
 _TITLE_MAX_PT, _TITLE_MIN_PT = 24, 14
 
 _DARK  = (25,  20,  20)
-_GREEN = (29, 185,  84)
+_GREEN = (29, 185,  84)   # Spotify
+_BLUE  = (0,  132, 255)   # Navidrome
 _DIM   = (51,  51,  51)
 
 _HEADER_H   = 42
@@ -176,20 +181,24 @@ _GAP        = 11    # between title, artist and album
 _TITLE_GAP  = 3     # between the two title lines
 
 
+def _accent(page: dict) -> tuple:
+    return _BLUE if page.get("source") == "navidrome" else _GREEN
+
+
 def _art_size(H: int) -> int:
     return min(H - _CONTENT_Y - _BAR_ZONE, ART_PX)
 
 
-def render_spotify_page(page: dict, layout: dict) -> "Image.Image":
+def render_now_playing(page: dict, layout: dict) -> "Image.Image":
     W, H = layout["canvas"]["width"], layout["canvas"]["height"]
     size = _art_size(H)
-    art  = _cached_art(page.get("art_url"), size)
+    art  = _cached_art(page.get("art"), size)
     bg   = _album_bg_color(art) if art else _DARK
     text_c, muted_c, _ = adaptive_text_colors(bg)
 
     img  = Image.new("RGB", (W, H), bg)
     draw = ImageDraw.Draw(img)
-    _draw_header(img, draw, page.get("playlist") or "", text_c, muted_c, layout)
+    _draw_header(img, draw, page, text_c, muted_c, layout)
 
     draw.rectangle([0, _CONTENT_Y, size - 1, _CONTENT_Y + size - 1], fill=(35, 35, 35), outline=_DIM)
     if art:
@@ -200,20 +209,22 @@ def render_spotify_page(page: dict, layout: dict) -> "Image.Image":
     return img
 
 
-def _draw_header(img, draw, playlist: str, text_c: tuple, muted_c: tuple, layout: dict) -> None:
-    W    = layout["canvas"]["width"]
-    font = get_font(14, layout)
-    logo = _load_spotify_logo(round((_HEADER_H - 10) * 0.8))
+def _draw_header(img, draw, page: dict, text_c: tuple, muted_c: tuple, layout: dict) -> None:
+    W       = layout["canvas"]["width"]
+    font    = get_font(14, layout)
+    spotify = page.get("source") != "navidrome"
+    logo    = _load_spotify_logo(round((_HEADER_H - 10) * 0.8)) if spotify else None
     if logo is not None:
         logo_x = W - 3 - logo.width
         img.paste(logo, (logo_x, (_HEADER_H - logo.height) // 2), logo)
     else:
-        # No logo file: drawn icon + "Spotify" text
-        icon   = 28
-        sw, sh = text_size(draw, "Spotify", font)
-        logo_x = W - 8 - sw - 6 - icon
-        _draw_spotify_icon(draw, logo_x, (_HEADER_H - icon) // 2, icon, _GREEN)
-        draw.text((logo_x + icon + 6, (_HEADER_H - sh) // 2), "Spotify", font=font, fill=text_c)
+        name, icon = ("Spotify", _draw_spotify_icon) if spotify else ("Navidrome", _draw_record_icon)
+        size   = 28
+        nw, nh = text_size(draw, name, font)
+        logo_x = W - 8 - nw - 6 - size
+        icon(draw, logo_x, (_HEADER_H - size) // 2, size, _accent(page))
+        draw.text((logo_x + size + 6, (_HEADER_H - nh) // 2), name, font=font, fill=text_c)
+    playlist = page.get("playlist") or ""
     if playlist:
         text = truncate_to_fit(draw, playlist, font, logo_x - 16)
         draw.text((12, (_HEADER_H - text_size(draw, text, font)[1]) // 2), text, font=font, fill=muted_c)
@@ -282,7 +293,7 @@ def _draw_progress(draw, page: dict, W: int, zone_y: int, color: tuple, layout: 
         return
     fill_x = x0 + int((x1 - x0) * min(current / duration, 1.0))
     if fill_x > x0:
-        draw.line([(x0, bar_y), (fill_x, bar_y)], fill=_GREEN, width=4)
+        draw.line([(x0, bar_y), (fill_x, bar_y)], fill=_accent(page), width=4)
     font      = get_font(14, layout)
     remaining = _fmt_ms(duration - current)
     draw.text((x0, bar_y + 8), _fmt_ms(current), font=font, fill=color)
@@ -300,28 +311,27 @@ def clear_frame_cache() -> None:
     _frame_cache["key"] = None
 
 
-def render_spotify_fast(page: dict, layout: dict) -> bytes | None:
+def render_now_playing_fast(page: dict, layout: dict) -> bytes | None:
     """Render as RGB565 bytes from the cached frame, or None if that isn't possible."""
     if not drawing.NUMPY:
         return None
     try:
         W, H    = layout["canvas"]["width"], layout["canvas"]["height"]
         size    = _art_size(H)
-        art_url = page.get("art_url")
         # Whether the art has arrived is part of the key, so the frame is rebuilt
         # when a late download completes.
-        key = (*(page.get(k) or "" for k in ("track", "artist", "album", "playlist")),
-               art_url, art_url in _art_cache, W, H)
+        key = (*(page.get(k) or "" for k in ("source", "track", "artist", "album", "playlist")),
+               page.get("art"), page.get("art") in _art_cache, W, H)
         if _frame_cache["key"] != key:
-            art = _cached_art(art_url, size)
+            art = _cached_art(page.get("art"), size)
             bg  = _album_bg_color(art) if art else _DARK
             _frame_cache.update(key=key, bg=bg, muted=adaptive_text_colors(bg)[1],
-                                frame=to_rgb565_array(render_spotify_page(page, layout)))
+                                frame=to_rgb565_array(render_now_playing(page, layout)))
         zone = Image.new("RGB", (W, _BAR_ZONE), _frame_cache["bg"])
         _draw_progress(ImageDraw.Draw(zone), page, W, 0, _frame_cache["muted"], layout)
         frame = _frame_cache["frame"].copy()
         frame[H - _BAR_ZONE:, :] = to_rgb565_array(zone)
         return frame.tobytes()
     except Exception as exc:
-        print(f"[render] spotify fast path: {exc}")
+        print(f"[render] now playing fast path: {exc}")
         return None

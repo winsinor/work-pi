@@ -155,7 +155,7 @@ rsync -a --exclude='.git' --exclude='config.json' --exclude='work_layout.json' -
     if [[ -f "$INSTALL_DIR/work_layout.json" ]]; then
         _saved_layout="$(mktemp)"; cp "$INSTALL_DIR/work_layout.json" "$_saved_layout"
     fi
-    cp -r "$SCRIPT_DIR"/. "$INSTALL_DIR/"
+    cp -R "$SCRIPT_DIR"/. "$INSTALL_DIR/"
     rm -rf "$INSTALL_DIR/.git" "$INSTALL_DIR/__pycache__"
     [[ -f "$SCRIPT_DIR/config.json" ]] || rm -f "$INSTALL_DIR/config.json"
     [[ -n "$_saved_layout" ]] && mv "$_saved_layout" "$INSTALL_DIR/work_layout.json"

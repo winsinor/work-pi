@@ -24,7 +24,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config as cfg_module
+import requests
+
 from demo_pages import DEMO_PAGES
+from now_playing import TryLater, navidrome_call, navidrome_url
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 _SETUP_HTML = os.path.join(_BASE, "setup", "index.html")
@@ -49,6 +52,7 @@ _SECRET_PATHS = (
     ("api_keys", "tomtom"),
     ("spotify", "client_secret"),
     ("spotify", "refresh_token"),
+    ("navidrome", "password"),
 )
 
 
@@ -695,6 +699,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         "/api/auth/set-password": "_post_set_password",
         "/api/config": "_post_config",
         "/api/spotify/exchange-code": "_post_spotify_code",
+        "/api/navidrome/test": "_post_navidrome_test",
         "/api/wifi/connect": "_post_wifi_connect",
         "/api/upload-image": "_post_upload_image",
         "/api/delete-image": "_post_delete_image",
@@ -972,6 +977,38 @@ class SetupHandler(BaseHTTPRequestHandler):
             self._send_json({"status": "connected"})
         except Exception as exc:
             self._send_json({"error": str(exc)}, 500)
+
+    def _post_navidrome_test(self, body: bytes) -> None:
+        data = self._json_object(body)
+        if data is None:
+            return
+        url, username, password = (str(data.get(k) or "") for k in ("url", "username", "password"))
+        if password == _SECRET_SENTINEL:
+            saved = cfg_module.load()["navidrome"]
+            if navidrome_url(url) != navidrome_url(saved["url"]):
+                # Don't try the saved password on a different server
+                self._send_json({"error": "Enter the password again for this address"}, 400)
+                return
+            password = saved["password"]
+        if not (url.strip() and username.strip() and password):
+            self._send_json({"error": "Enter the address, username and password"}, 400)
+            return
+        try:
+            navidrome_call(url, username, password, "ping")
+        except requests.exceptions.HTTPError as exc:
+            error = f"That address isn't a Navidrome server (HTTP {exc.response.status_code})"
+        except requests.exceptions.SSLError:
+            error = "Secure connection failed — check the certificate, or use http://"
+        except (requests.exceptions.RequestException, ValueError):
+            error = "Can't reach that address from the Pi"
+        except TryLater:
+            error = "Wrong username or password"
+        except RuntimeError as exc:
+            error = str(exc)
+        else:
+            self._send_json({"status": "ok"})
+            return
+        self._send_json({"error": error}, 502)
 
     def _post_wifi_connect(self, body: bytes) -> None:
         data = self._json_object(body)

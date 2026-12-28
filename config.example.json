@@ -60,6 +60,12 @@
     "refresh_token":    "",
     "update_interval_s": 10
   },
+  "navidrome": {
+    "url":              "",
+    "username":         "",
+    "password":         "",
+    "update_interval_s": 10
+  },
   "sleep": {
     "enabled":       false,
     "start_h":       22,

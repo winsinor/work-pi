@@ -3,16 +3,19 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
 import data
+import drawing
 from demo_pages import DEMO_PAGES
 import pages
 import page_layout
 import render
+import now_playing_page
 import setup_server
-import spotify_page
+import weather_icons
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONT = next((p for p in ("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
@@ -79,7 +82,7 @@ def test_odd_layout_values_do_not_crash(overrides):
 def test_spotify_title_shrinks_before_truncating(title, whole):
     layout = page_layout.load_layout(FONT, 320, 240)
     draw = ImageDraw.Draw(Image.new("RGB", (320, 240)))
-    _, one, two, _ = spotify_page._wrap_title(draw, title, 154, layout)
+    _, one, two, _ = now_playing_page._wrap_title(draw, title, 154, layout)
     assert (f"{one} {two}".strip() == title) == whole
 
 
@@ -174,3 +177,51 @@ def test_three_digit_temperature_clears_the_aqi_value(cfg):
     x0 = layout["aqi"]["cx"] - 24
     box = (x0, 0, x0 + 48, 45)
     assert with_aqi.crop(box).tobytes() == bare.crop(box).tobytes()
+
+
+def test_same_picture_with_and_without_numpy(monkeypatch):
+    """The slow path only runs on a Pi without numpy, so nobody would notice it breaking."""
+    monkeypatch.setattr(now_playing_page.time, "time", lambda: 1000.0)   # holds the progress bar still
+    layout = page_layout.load_layout(FONT, 320, 240)
+    fast = {name: render.render_page_rgb565(page, layout, True) for name, page in DEMO_PAGES.items()}
+    monkeypatch.setattr(drawing, "NUMPY", False)
+    render.invalidate_layout_cache()
+    for name, page in DEMO_PAGES.items():
+        slow = render.render_page_rgb565(page, layout, True)
+        assert len(slow) == len(fast[name])
+        # Gradients round differently by at most one step per colour
+        a, b = (np.frombuffer(f, "<u2").astype(int) for f in (slow, fast[name]))
+        for shift, mask in ((11, 31), (5, 63), (0, 31)):
+            assert abs((a >> shift & mask) - (b >> shift & mask)).max() <= 1, name
+
+
+@pytest.mark.parametrize("files", [True, False])
+def test_every_weather_icon_draws_something(monkeypatch, files):
+    monkeypatch.setattr(weather_icons, "_static_icon_cache", {})
+    if not files:
+        monkeypatch.setattr(weather_icons, "_ICONS_DIR", "/nonexistent")
+    seen = set()
+    for name in sorted(set(data.WMO_ICONS.values())):
+        img = Image.new("RGB", (100, 100))
+        weather_icons.draw_weather_icon(img, ImageDraw.Draw(img), name, 50, 50, 40)
+        assert img.getbbox(), name
+        seen.add(img.tobytes())
+    assert len(seen) >= 6
+
+
+@pytest.mark.parametrize("size", [(480, 320), (160, 128)])
+def test_layout_scales_to_other_displays(size):
+    render.invalidate_layout_cache()
+    layout = page_layout.load_layout(FONT, *size)
+    assert (layout["canvas"]["width"], layout["canvas"]["height"]) == size
+    for name in ("forecast", "calendar", "commute"):
+        info = {}
+        img = render.render_page_pil(DEMO_PAGES[name], layout, _out=info)
+        assert img.size == size
+        assert all(0 <= y <= size[1] for y in info["line_centers"] if y is not None), name
+
+
+def test_timing_report_runs():
+    out = subprocess.run([sys.executable, "timing_report.py"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "Changing pages uses about" in out.stdout

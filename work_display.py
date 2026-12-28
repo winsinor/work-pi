@@ -25,10 +25,12 @@ import stats as stats_mod
 import touch as touch_mod
 import watchdog
 from data import (
-    CalendarError, DataStore, SpotifyRateLimited,
-    fetch_aqi, fetch_calendar, fetch_commute, fetch_spotify, fetch_weather,
+    CalendarError, DataStore,
+    fetch_aqi, fetch_calendar, fetch_commute, fetch_weather,
     in_commute_window, local_now,
 )
+from now_playing import TryLater, fetch_art, fetch_navidrome, fetch_spotify
+from now_playing_page import prefetch_art
 from pages import (
     build_setup_page, build_loading_page, build_shutdown_page, build_deploy_page,
     build_deploy_failed_page,
@@ -37,13 +39,12 @@ from pages import (
 from page_layout import load_layout
 from render import render_page_rgb565, render_sleep_frame, solid_frame
 from scrolling import calendar_needs_scroll, calendar_scroll_complete
-from spotify_page import prefetch_spotify_art
 
 _ANIMATION_TICK_S = 0.067  # seconds between redraws of moving pages (≈15 fps)
 
-# Set while the Spotify page is on screen; the other fetch threads hold off so
+# Set while the now-playing page is on screen; the other fetch threads hold off so
 # they don't make its progress bar stutter.
-_spotify_on_screen = threading.Event()
+_now_playing_on_screen = threading.Event()
 
 _ci_files_cache: dict = {"mtime": -1.0, "files": []}
 
@@ -241,8 +242,8 @@ def _refresh_loop(name: str, cache, fetch, active=lambda: True) -> None:
     retry_at = 0.0
     while True:
         _fetch_gate.wait()
-        # Back off while the Spotify page animates, to avoid stutter
-        if not _spotify_on_screen.is_set() and time.monotonic() >= retry_at:
+        # Back off while the now-playing page animates, to avoid stutter
+        if not _now_playing_on_screen.is_set() and time.monotonic() >= retry_at:
             try:
                 if active() and not cache.fresh():
                     cache.set(fetch())
@@ -253,27 +254,27 @@ def _refresh_loop(name: str, cache, fetch, active=lambda: True) -> None:
         time.sleep(_POLL_S)
 
 
-def _spotify_loop(store: DataStore) -> None:
+def _now_playing_loop(name: str, store: DataStore, cache, fetch) -> None:
     last_key = None
     while True:
         _fetch_gate.wait()
-        delay = store.spotify.ttl
+        delay = cache.ttl
         try:
-            track = fetch_spotify(store)
-            store.spotify.set(track)
+            track = fetch(store)
+            cache.set(track)
             # Only rebuild the display when the track changes. Otherwise the page
             # object stays the same between polls and the render cache stays warm.
             key = tuple((track or {}).get(k) for k in ("track", "artist", "playlist"))
             if key != last_key:
                 last_key = key
                 store.display.fetched_at = 0
-            if track and track.get("art_url"):
-                prefetch_spotify_art(track["art_url"])
-        except SpotifyRateLimited as exc:
-            print(f"[spotify] {exc}")
+            if track:
+                prefetch_art(track["art"], lambda art: fetch_art(store.cfg, art))
+        except TryLater as exc:
+            print(f"[{name}] {exc}")
             delay = max(delay, exc.retry_after)
         except Exception as exc:
-            print(f"[spotify] {_describe(exc)}")
+            print(f"[{name}] {_describe(exc)}")
         time.sleep(delay)
 
 
@@ -292,7 +293,9 @@ def _start_fetch_threads(store: DataStore):
     ]
     for job in jobs:
         threading.Thread(target=_refresh_loop, args=job, daemon=True).start()
-    threading.Thread(target=_spotify_loop, args=(store,), daemon=True).start()
+    for player in (("spotify",   store, store.spotify,   fetch_spotify),
+                   ("navidrome", store, store.navidrome, fetch_navidrome)):
+        threading.Thread(target=_now_playing_loop, args=player, daemon=True).start()
     print("[fetch] background threads started")
 
 
@@ -533,7 +536,7 @@ class Dashboard:
 
     def _sleep_step(self) -> None:
         _fetch_gate.clear()   # no network use while asleep
-        _spotify_on_screen.clear()
+        _now_playing_on_screen.clear()
         self.asleep   = True
         self.stats_on = False   # never leave its hidden buttons armed
         # Drift "zzz" around the screen, bouncing at the limits
@@ -551,7 +554,7 @@ class Dashboard:
             self.store.display.fetched_at = 0.0
 
     def _stats_step(self) -> None:
-        _spotify_on_screen.clear()
+        _now_playing_on_screen.clear()
         try:
             self.screen.write(stats_mod.render_stats_rgb565(
                 self.stats, self.screen.W, self.screen.H, self.screen.rotated))
@@ -576,7 +579,7 @@ class Dashboard:
     def _page_step(self) -> None:
         pages = self._pages()
         if not pages:
-            _spotify_on_screen.clear()
+            _now_playing_on_screen.clear()
             self._wait(1)
             return
 
@@ -591,9 +594,9 @@ class Dashboard:
         page = pages[self.index]
         name = page.get("_name", "")
         if name == "spotify":
-            _spotify_on_screen.set()
+            _now_playing_on_screen.set()
         else:
-            _spotify_on_screen.clear()
+            _now_playing_on_screen.clear()
         try:
             self.screen.show(page)
         except Exception as exc:

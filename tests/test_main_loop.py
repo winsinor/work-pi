@@ -270,65 +270,6 @@ def test_cache_survives_the_clock_jumping_back(monkeypatch):
     assert not cache.fresh()
 
 
-# ── Spotify ───────────────────────────────────────────────────────────────────
-
-class Reply:
-    def __init__(self, body=None, status=200, headers=None):
-        self.body, self.status_code, self.headers = body, status, headers or {}
-
-    def json(self):
-        return self.body
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise data.requests.HTTPError(str(self.status_code))
-
-
-TRACK = {"name": "S", "artists": [{"name": "A"}], "duration_ms": 1, "album": {
-    "name": "x", "images": [{"url": "u1", "width": None}, {"url": "u2", "width": 300}]}}
-
-
-@pytest.fixture
-def spotify(cfg, monkeypatch):
-    monkeypatch.setattr(data, "_spotify_access_token", lambda c: "t")
-    data._playlist_name_cache.clear()
-    return data.DataStore(cfg)
-
-
-def test_null_image_widths(spotify, monkeypatch):
-    monkeypatch.setattr(data.requests, "get", lambda *a, **k: Reply({"is_playing": True, "item": TRACK}))
-    assert data.fetch_spotify(spotify)["art_url"] == "u2"
-
-
-def test_unreadable_playlist_is_asked_for_once(spotify, monkeypatch):
-    calls = []
-
-    def get(url, **k):
-        calls.append(url)
-        if "playlists" in url:
-            return Reply(status=404)
-        return Reply({"is_playing": True, "item": TRACK,
-                      "context": {"type": "playlist", "uri": "spotify:playlist:1"}})
-    monkeypatch.setattr(data.requests, "get", get)
-    for _ in range(5):
-        data.fetch_spotify(spotify)
-    assert sum("playlists" in u for u in calls) == 1
-
-
-def test_rate_limit_is_respected(spotify, monkeypatch):
-    monkeypatch.setattr(data.requests, "get", lambda *a, **k: Reply(status=429, headers={"Retry-After": "77"}))
-    with pytest.raises(data.SpotifyRateLimited) as info:
-        data.fetch_spotify(spotify)
-    assert info.value.retry_after == 77
-
-
-def test_song_disappears_when_we_lose_contact(spotify):
-    spotify.spotify.set({"track": "Old"})
-    assert data.get_spotify(spotify)
-    spotify.spotify.fetched_at -= 120
-    assert data.get_spotify(spotify) is None
-
-
 # ── Buttons ───────────────────────────────────────────────────────────────────
 
 def test_buttons_survive_garbage_collection_and_bounce(cfg):

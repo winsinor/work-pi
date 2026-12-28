@@ -1,4 +1,4 @@
-"""Data fetching — weather, commute, calendar, AQI, work state, Spotify.
+"""Data fetching — weather, commute, calendar, AQI and work state.
 
 fetch_*() hit the network and are only called by the background threads in
 work_display.py. get_*() return cached values and never block.
@@ -131,6 +131,7 @@ class DataStore:
         self.calendar = _Cache(cfg["calendar"]["update_interval_s"])
         self.aqi      = _Cache(cfg["aqi"]["update_interval_s"])
         self.spotify  = _Cache((cfg.get("spotify") or {}).get("update_interval_s") or 10)
+        self.navidrome = _Cache((cfg.get("navidrome") or {}).get("update_interval_s") or 10)
         self.display  = _Cache(cfg.get("display_cache_s", 60))
 
 
@@ -142,32 +143,23 @@ def geocode(address: str, tomtom_key: str) -> tuple[float, float]:
     r.raise_for_status()
     results = r.json().get("results", [])
     if not results:
-        raise ValueError(f"Geocoding failed for: {address!r}")
+        raise ValueError("address not found")
     pos = results[0]["position"]
     return pos["lat"], pos["lon"]
 
 
 def ensure_coords(store: DataStore) -> None:
     """Geocode configured addresses into store._coords (once per session)."""
-    cfg = store.cfg
-    key = cfg["api_keys"]["tomtom"]
-    coords = store._coords
-
-    if "home" not in coords:
-        print("Geocoding home address...")
-        coords["home"] = geocode(cfg["addresses"]["home"], key)
-        print(f"  home: {coords['home']}")
-
-    if "work" not in coords:
-        print("Geocoding work address...")
-        coords["work"] = geocode(cfg["addresses"]["work"], key)
-        print(f"  work: {coords['work']}")
-
-    waypoint = cfg["addresses"].get("waypoint", "").strip()
-    if waypoint and "waypoint" not in coords:
-        print("Geocoding waypoint address...")
-        coords["waypoint"] = geocode(waypoint, key)
-        print(f"  waypoint: {coords['waypoint']}")
+    for name in ("home", "work", "waypoint"):
+        address = (store.cfg["addresses"].get(name) or "").strip()
+        if name in store._coords or (name == "waypoint" and not address):
+            continue
+        # Never log the address or its position: logs get shared
+        try:
+            store._coords[name] = geocode(address, store.cfg["api_keys"]["tomtom"])
+        except ValueError as exc:
+            raise ValueError(f"{name} {exc} — check it in setup") from None
+        print(f"[commute] found the {name} address")
 
 
 # ── Routing helpers ──────────────────────────────────────────────────────────────────
@@ -620,137 +612,3 @@ def later_today_desc(hourly: dict, now: datetime) -> str | None:
 def wind_cardinal(deg: float) -> str:
     dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
     return dirs[round(deg / 45) % 8]
-
-
-# ── Spotify ───────────────────────────────────────────────────────────────────────────
-
-import base64 as _base64
-
-_spotify_token: dict = {"access_token": None, "expires_at": 0.0}
-
-
-def _spotify_access_token(cfg: dict) -> str | None:
-    """Return a valid Spotify access token, refreshing if necessary."""
-    import config as _cfg_mod
-    sp = cfg.get("spotify") or {}
-    # Reload from disk if refresh token missing — handles OAuth done after service start
-    if not (sp.get("refresh_token") or "").strip():
-        sp = _cfg_mod.load().get("spotify") or {}
-    client_id     = (sp.get("client_id") or "").strip()
-    client_secret = (sp.get("client_secret") or "").strip()
-    refresh_token = (sp.get("refresh_token") or "").strip()
-    if not all([client_id, client_secret, refresh_token]):
-        return None
-    if _spotify_token["access_token"] and time.time() < _spotify_token["expires_at"] - 30:
-        return _spotify_token["access_token"]
-    creds = _base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
-    r = requests.post(
-        "https://accounts.spotify.com/api/token",
-        headers={"Authorization": f"Basic {creds}",
-                 "Content-Type": "application/x-www-form-urlencoded"},
-        data={"grant_type": "refresh_token", "refresh_token": refresh_token},
-        timeout=10,
-    )
-    r.raise_for_status()
-    d = r.json()
-    _spotify_token["access_token"] = d["access_token"]
-    _spotify_token["expires_at"]   = time.time() + d.get("expires_in", 3600)
-    return _spotify_token["access_token"]
-
-
-class SpotifyRateLimited(RuntimeError):
-    def __init__(self, retry_after: float):
-        super().__init__(f"rate limited, retrying in {retry_after:.0f}s")
-        self.retry_after = retry_after
-
-
-_playlist_name_cache: dict = {}
-
-
-def _fetch_playlist_name(token: str, uri: str) -> str:
-    if uri in _playlist_name_cache:
-        return _playlist_name_cache[uri]
-    try:
-        pid = uri.split(":")[-1]
-        r = requests.get(
-            f"https://api.spotify.com/v1/playlists/{pid}",
-            headers={"Authorization": f"Bearer {token}"},
-            params={"fields": "name"},
-            timeout=5,
-        )
-    except Exception:
-        return ""
-    if r.status_code == 200:
-        name = r.json().get("name") or ""
-    elif r.status_code in (403, 404):
-        name = ""   # Spotify-owned playlists aren't readable — don't ask again every poll
-    else:
-        return ""
-    if len(_playlist_name_cache) >= 100:
-        _playlist_name_cache.clear()
-    _playlist_name_cache[uri] = name
-    return name
-
-
-def fetch_spotify(store: DataStore) -> dict | None:
-    """Return currently-playing track info, or None if nothing playing."""
-    token = _spotify_access_token(store.cfg)
-    if not token:
-        return None
-    r = requests.get(
-        "https://api.spotify.com/v1/me/player/currently-playing",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=5,
-    )
-    if r.status_code == 204:   # no content — nothing playing
-        return None
-    if r.status_code == 401:   # revoked or expired early — get a new token next time
-        _spotify_token["access_token"] = None
-    if r.status_code == 429:
-        try:
-            wait = float(r.headers.get("Retry-After", 30))
-        except ValueError:
-            wait = 30.0
-        raise SpotifyRateLimited(min(wait, 3600.0))
-    r.raise_for_status()
-    data = r.json()
-    if not data.get("is_playing"):
-        return None
-    item = data.get("item") or {}
-    if not item:
-        return None
-    artists   = ", ".join(a.get("name") or "" for a in item.get("artists") or [])
-    album     = item.get("album") or {}
-    # width can be null, so treat a missing size as 0
-    images    = sorted(album.get("images") or [], key=lambda x: x.get("width") or 0)
-    art_url   = next((img["url"] for img in images if (img.get("width") or 0) >= 150), None)
-    if not art_url and images:
-        art_url = images[-1]["url"]
-
-    # Playlist name (if playing from a playlist)
-    playlist = ""
-    context  = data.get("context") or {}
-    if context.get("type") == "playlist":
-        uri = context.get("uri", "")
-        playlist = _fetch_playlist_name(token, uri)
-    elif context.get("type") == "collection":
-        playlist = "Liked Songs"
-
-    return {
-        "track":       item.get("name", ""),
-        "artist":      artists,
-        "album":       album.get("name", ""),
-        "art_url":     art_url,
-        "progress_ms": data.get("progress_ms") or 0,
-        "duration_ms": item.get("duration_ms") or 0,
-        "playlist":    playlist,
-    }
-
-
-_SPOTIFY_MAX_AGE_S = 60.0   # hide the page if we can't confirm the track is still playing
-
-
-def get_spotify(store: DataStore) -> dict | None:
-    if store.spotify.age() > max(_SPOTIFY_MAX_AGE_S, 3 * store.spotify.ttl):
-        return None
-    return store.spotify.get()

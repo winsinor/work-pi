@@ -1,7 +1,7 @@
 """Rendering entry points: page dict → RGB image → RGB565 bytes.
 
 The pieces live in their own modules: page_layout (positions), drawing (colours,
-fonts, RGB565), text_page, spotify_page, scrolling and weather_icons.
+fonts, RGB565), text_page, now_playing_page, scrolling and weather_icons.
 """
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ import threading
 from PIL import Image, ImageDraw, ImageOps
 
 import drawing
+import now_playing_page
 import page_layout
 import scrolling
-import spotify_page
 from drawing import get_font, rotate_rgb565, text_size, to_rgb565, to_rgb565_array
 from page_layout import load_layout
 from text_page import TextPage
 
 # Serialises rendering across threads: the display loop and the layout editor's
-# preview share the caches here, in scrolling and in spotify_page. Reentrant,
+# preview share the caches here, in scrolling and in now_playing_page. Reentrant,
 # because render_page_rgb565 calls render_page_pil.
 _render_lock = threading.RLock()
 
@@ -30,7 +30,7 @@ def invalidate_layout_cache() -> None:
         page_layout.invalidate_cache()
         _page_cache.clear()
         scrolling.strips.clear()
-        spotify_page.clear_frame_cache()
+        now_playing_page.clear_frame_cache()
 
 
 # ── Custom image page ─────────────────────────────────────────────────────────────
@@ -74,7 +74,7 @@ def _render(page: dict, layout: dict, _out: dict | None = None) -> tuple:
     name = page.get("_name")
     try:
         if name == "spotify":
-            return spotify_page.render_spotify_page(page, layout), []
+            return now_playing_page.render_now_playing(page, layout), []
         if name == "custom_image" and page.get("image_path"):
             return render_custom_image_page(page["image_path"], layout), []
     except Exception as exc:
@@ -119,7 +119,7 @@ def _compose_from_cache(name: str, page: dict) -> "bytes | None":
 def _render_rgb565(page: dict, layout: dict) -> bytes:
     name = page.get("_name", "")
     if name == "spotify":
-        data = spotify_page.render_spotify_fast(page, layout)
+        data = now_playing_page.render_now_playing_fast(page, layout)
         if data is not None:
             return data
     data = _compose_from_cache(name, page)

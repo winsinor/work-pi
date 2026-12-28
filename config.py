@@ -77,6 +77,12 @@ DEFAULTS: dict = {
         "refresh_token": "",
         "update_interval_s": 10,
     },
+    "navidrome": {
+        "url": "",              # e.g. http://192.168.1.20:4533
+        "username": "",
+        "password": "",
+        "update_interval_s": 10,
+    },
     "sleep": {
         "enabled": False,
         "start_h": 22,
@@ -127,7 +133,8 @@ _REQUIRED: list[tuple[str, str]] = [
 
 
 # Shortest allowed refresh per source. Calendar parsing is slow on ARMv6.
-_MIN_INTERVAL_S = {"calendar": 300, "weather": 60, "aqi": 60, "commute": 60, "spotify": 5}
+_MIN_INTERVAL_S = {"calendar": 300, "weather": 60, "aqi": 60, "commute": 60, "spotify": 5,
+                   "navidrome": 5}
 
 
 def _coerce(value, default):

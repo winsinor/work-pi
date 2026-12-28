@@ -9,10 +9,11 @@ from data import (
     DataStore,
     WMO_DESC, WMO_ICONS,
     get_weather, get_aqi, get_commute,
-    get_ics_events, get_work_state, get_spotify,
+    get_ics_events, get_work_state,
     in_commute_window, later_today_desc, wind_cardinal,
     local_now,
 )
+from now_playing import get_now_playing
 from page_layout import get_raw_layout
 
 
@@ -68,141 +69,140 @@ def build_weather_page(store: DataStore) -> dict:
     if not weather:
         return _waiting_page("forecast", "weather", store.weather.error,
                              "Check network connection")
-    aqi     = get_aqi(store)
-    lines: list[dict] = []
-
-    cur    = weather.get("current", {})
-    daily  = weather.get("daily", {})
-    hourly = weather.get("hourly", {})
     now    = local_now(store.cfg)
-
-    # Open-Meteo returns null for values it can't provide — guard every field
-    temp    = cur.get("temperature_2m")
-    wmo     = cur.get("weather_code")
-    cur_hum = cur.get("relative_humidity_2m") or 0
-    cur_ws  = cur.get("wind_speed_10m") or 0
-    cur_wd  = cur.get("wind_direction_10m") or 0
-    hi   = (daily.get("temperature_2m_max") or [None])[0]
-    lo   = (daily.get("temperature_2m_min") or [None])[0]
-
-    htimes    = hourly.get("time", [])
-    htemps    = hourly.get("temperature_2m", [])
-    hprec     = hourly.get("precipitation_probability", [])
-    now_hour  = now.replace(minute=0, second=0, microsecond=0)
-    time_idx  = {t: i for i, t in enumerate(htimes)}
-
-    pop = 0
-    for h in range(4):
-        i = time_idx.get((now_hour + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M"))
-        if i is not None and i < len(hprec):
-            pop = max(pop, int(hprec[i] or 0))
-
-    # Positions in the layout are by line index, so every line is always present —
-    # skipping one would shift all the lines after it.
-    lines.append({"text": f"{_deg(temp)}°F", "size": 3, "color": "white"})
-    lines.append({"text": WMO_DESC.get(wmo, ""), "size": 1, "color": "white", "left_align": True})
-    lines.append({"text": f"Hi {_deg(hi)}°  Lo {_deg(lo)}°", "size": 1, "color": "cyan", "left_align": True})
-    rain_color = "cyan" if pop >= 60 else ("yellow" if pop >= 40 else "white")
-    lines.append({"text": f"{pop}% chance of rain", "size": 1, "color": rain_color, "left_align": True})
-    lines.append({"text": f"Hum: {cur_hum:.0f}%", "size": 0, "color": "cyan", "left_align": True})
-    lines.append({"text": f"{cur_ws:.0f}mph {wind_cardinal(cur_wd)}", "size": 0, "color": "white", "left_align": True})
-
-    later = later_today_desc(hourly, now)
-    if later:
-        lines.append({"text": later, "size": 0, "color": "white", "left_align": True})
-
-    aqi_overlay = None
-    if aqi.get("aqi") is not None:
-        aqi_val   = aqi["aqi"]
-        aqi_color = "green" if aqi_val <= 50 else ("yellow" if aqi_val <= 100 else "red")
-        aqi_overlay = {"value": aqi_val, "color": aqi_color}
-
-    first_hour = now.replace(minute=0, second=0, microsecond=0)
-    if now.minute > 0:
-        first_hour += timedelta(hours=1)
-    grid = []
-    for step in range(5):
-        target = first_hour + timedelta(hours=step * 2)
-        idx = time_idx.get(target.strftime("%Y-%m-%dT%H:%M"))
-        if idx is None:
-            continue
-        tp = htemps[idx] if idx < len(htemps) else None
-        pp = int(hprec[idx] or 0) if idx < len(hprec) else 0
-        label = target.strftime("%-I%p").lower()
-        rain_color = ("cyan"   if pp >= 60 else
-                      "yellow" if pp >= 40 else
-                      "white"  if pp >= 20 else "darkgrey")
-        grid.append({"label": label, "temp": f"{_deg(tp)}°",
-                     "rain": f"{pp}%", "rain_color": rain_color})
-
+    hourly = _hourly_by_time(weather.get("hourly", {}))
+    wmo    = weather.get("current", {}).get("weather_code")
     page = {
         "_name": "forecast",
         "title": "Forecast",
-        "lines": lines,
-        "hourly_grid": grid,
+        "lines": _weather_lines(weather, hourly, now),
+        "hourly_grid": _hourly_grid(hourly, now),
         "weather_icon": WMO_ICONS.get(wmo, "cloud"),
     }
-    if aqi_overlay:
-        page["aqi_overlay"] = aqi_overlay
+    aqi = get_aqi(store).get("aqi")
+    if aqi is not None:
+        page["aqi_overlay"] = {
+            "value": aqi, "color": "green" if aqi <= 50 else "yellow" if aqi <= 100 else "red"}
     if store.weather.stale():
         page["stale"] = True
     return page
 
 
+def _hourly_by_time(hourly: dict) -> dict[str, tuple]:
+    """{"2026-01-31T09:00": (temperature, chance of rain)}, either possibly None."""
+    times = hourly.get("time", [])
+    columns = []
+    for name in ("temperature_2m", "precipitation_probability"):
+        values = list(hourly.get(name, []))
+        columns.append(values + [None] * (len(times) - len(values)))
+    return {t: values for t, *values in zip(times, *columns)}
+
+
+def _hour_key(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:00")
+
+
+def _rain_color(percent: int, low: str = "white") -> str:
+    return "cyan" if percent >= 60 else "yellow" if percent >= 40 else low
+
+
+def _weather_lines(weather: dict, hourly: dict, now: datetime) -> list[dict]:
+    # Open-Meteo returns null for values it can't provide — guard every field
+    cur      = weather.get("current", {})
+    daily    = weather.get("daily", {})
+    high     = (daily.get("temperature_2m_max") or [None])[0]
+    low      = (daily.get("temperature_2m_min") or [None])[0]
+    humidity = cur.get("relative_humidity_2m") or 0
+    wind     = cur.get("wind_speed_10m") or 0
+    wind_dir = wind_cardinal(cur.get("wind_direction_10m") or 0)
+    next_4h  = [hourly.get(_hour_key(now + timedelta(hours=h)), (None, None)) for h in range(4)]
+    rain     = max(int(chance or 0) for _, chance in next_4h)
+
+    def small(text: str, color: str = "white", size: int = 0) -> dict:
+        return {"text": text, "size": size, "color": color, "left_align": True}
+
+    # Positions in the layout are by line index, so every line is always present —
+    # skipping one would shift all the lines after it.
+    lines = [
+        {"text": f"{_deg(cur.get('temperature_2m'))}°F", "size": 3, "color": "white"},
+        small(WMO_DESC.get(cur.get("weather_code"), ""), size=1),
+        small(f"Hi {_deg(high)}°  Lo {_deg(low)}°", "cyan", size=1),
+        small(f"{rain}% chance of rain", _rain_color(rain), size=1),
+        small(f"Hum: {humidity:.0f}%", "cyan"),
+        small(f"{wind:.0f}mph {wind_dir}"),
+    ]
+    later = later_today_desc(weather.get("hourly", {}), now)
+    if later:
+        lines.append(small(later))
+    return lines
+
+
+def _hourly_grid(hourly: dict, now: datetime) -> list[dict]:
+    """Every second hour, starting with the next full one."""
+    first = now.replace(minute=0, second=0, microsecond=0)
+    if now.minute > 0:
+        first += timedelta(hours=1)
+    grid = []
+    for step in range(5):
+        hour = first + timedelta(hours=step * 2)
+        if _hour_key(hour) not in hourly:
+            continue
+        temp, chance = hourly[_hour_key(hour)]
+        rain = int(chance or 0)
+        grid.append({"label": hour.strftime("%-I%p").lower(), "temp": f"{_deg(temp)}°",
+                     "rain": f"{rain}%",
+                     "rain_color": _rain_color(rain, low="white" if rain >= 20 else "darkgrey")})
+    return grid
+
+
 def build_commute_page(store: DataStore) -> dict | None:
     cfg = store.cfg
-    tomtom = ((cfg.get("api_keys") or {}).get("tomtom") or "").strip()
-    home   = ((cfg.get("addresses") or {}).get("home") or "").strip()
-    work   = ((cfg.get("addresses") or {}).get("work") or "").strip()
-    if not tomtom or not home or not work:
-        if not in_commute_window(cfg):
-            return None
-        missing = []
-        if not tomtom:
-            missing.append("TomTom key")
-        if not home or not work:
-            missing.append("addresses")
+    if not in_commute_window(cfg):
+        return None
+    missing = _missing_commute_settings(cfg)
+    if missing:
         return _cfg_err("commute", [
             {"text": "Commute not configured", "size": 1, "color": "red"},
             {"text": ", ".join(missing) + " missing", "size": 1, "color": "darkgrey"},
             {"text": "Open setup to fix", "size": 0, "color": "darkgrey"},
         ])
-
-    if not in_commute_window(cfg):
+    routes = (get_commute(store) or {}).get("routes") or []
+    if not routes:
         return None
-    data  = get_commute(store)
-    if not data:
-        return None
-    lines: list[dict] = []
-    for route in data.get("routes", []):
-        duration = route.get("duration_text", "??")
-        delay    = route.get("traffic_delay_seconds", 0)
-        via      = route.get("via_text", "")
-        label    = route.get("label", "")
-        color    = "red" if delay >= 600 else ("yellow" if delay >= 120 else "green")
-        lines.append({"text": label,    "size": 1, "color": "white"})
-        lines.append({"text": duration, "size": 2, "color": color})
-        dc = "red" if delay >= 600 else "yellow"
-        # Always three lines per route — layout positions are by index.
-        if delay >= 120:
-            delay_str = f"+{round(delay / 60)} min"
-            if route.get("cause"):
-                delay_str += f" ({route['cause']})"
-            lines.append({"text": delay_str, "size": 0, "color": dc})
-        else:
-            lines.append({"text": via, "size": 0, "color": "darkgrey"})
-    if not lines:
-        return None
-    page = {"_name": "commute", "title": "Commute Home", "lines": lines}
+    page = {"_name": "commute", "title": "Commute Home",
+            "lines": [line for route in routes for line in _route_lines(route)]}
     if store.commute.stale():
         page["stale"] = True
     if _bg_enabled(cfg):
         # Green when clear → amber → red as the worst route's traffic delay
         # climbs (heavy ≈ 10 min added).
-        worst = max((r.get("traffic_delay_seconds", 0) for r in data.get("routes", [])),
-                    default=0)
+        worst = max(r.get("traffic_delay_seconds", 0) for r in routes)
         page["bg_vignette"] = _ramp((_GO_VIG, _WARM_VIG, _HOT_VIG), worst / 600)
     return page
+
+
+def _missing_commute_settings(cfg: dict) -> list[str]:
+    def is_set(section: str, key: str) -> bool:
+        return bool(((cfg.get(section) or {}).get(key) or "").strip())
+
+    missing = [] if is_set("api_keys", "tomtom") else ["TomTom key"]
+    if not is_set("addresses", "home") or not is_set("addresses", "work"):
+        missing.append("addresses")
+    return missing
+
+
+def _route_lines(route: dict) -> list[dict]:
+    """Always three lines per route — layout positions are by index."""
+    delay = route.get("traffic_delay_seconds", 0)
+    color = "red" if delay >= 600 else "yellow" if delay >= 120 else "green"
+    if delay >= 120:
+        cause = f" ({route['cause']})" if route.get("cause") else ""
+        note  = {"text": f"+{round(delay / 60)} min{cause}", "size": 0, "color": color}
+    else:
+        note = {"text": route.get("via_text", ""), "size": 0, "color": "darkgrey"}
+    return [{"text": route.get("label", ""), "size": 1, "color": "white"},
+            {"text": route.get("duration_text", "??"), "size": 2, "color": color},
+            note]
 
 
 # Once started, meetings at least this long (focus blocks, conferences) are
@@ -399,7 +399,8 @@ def build_deploy_failed_page() -> dict:
         "title": "Deploy failed",
         "lines": [
             {"text": "Deploy failed", "size": 2, "color": "red"},
-            {"text": "See: journalctl -u work-dashboard", "size": 1, "color": "white"},
+            {"text": "To see why, run:", "size": 1, "color": "white"},
+            {"text": "journalctl -u work-dashboard-deploy", "size": 0, "color": "white"},
         ],
     }
 
@@ -507,87 +508,74 @@ def _display_bg(store: DataStore):
 
 # ── Top-level display assembler ──────────────────────────────────────────────
 
-def build_spotify_page(store: DataStore) -> dict | None:
-    sp = get_spotify(store)
-    if not sp:
+def build_now_playing_page(store: DataStore) -> dict | None:
+    track = get_now_playing(store)
+    if not track:
         return None
-    return {
-        "_name":       "spotify",
-        "title":       "Now Playing",
-        "track":       sp.get("track", ""),
-        "artist":      sp.get("artist", ""),
-        "album":       sp.get("album", ""),
-        "art_url":     sp.get("art_url"),
-        "progress_ms": sp.get("progress_ms", 0),
-        "duration_ms": sp.get("duration_ms", 0),
-        "playlist":    sp.get("playlist", ""),
-    }
+    # Named "spotify" whatever the source, because saved layouts use that name
+    return {"_name": "spotify", "title": "Now Playing", **track}
+
+
+def _page_enabled(name: str) -> bool:
+    """The layout editor's per-page switch."""
+    # The editor has one Calendar switch, so it governs the empty view too.
+    if name == "calendar_empty" and not _page_enabled("calendar"):
+        return False
+    pages = get_raw_layout().get("pages") or {}
+    return (pages.get(name) or {}).get("enabled", True)
+
+
+def _status_page(store: DataStore) -> dict | None:
+    """The page that replaces the whole rotation on days away or at home."""
+    state, return_date, event_title, location = get_work_state(store)
+    back = return_date.strftime("%a %b %-d") if return_date else ""
+    if state == "WFH":
+        title = "Working From Home"
+        lines = [{"text": title, "size": 3, "color": "white"}]
+    elif state == "OOO":
+        title = "Out of Office"
+        lines = [{"text": title, "size": 3, "color": "white"}]
+        if back:
+            lines.append({"text": f"Returning on {back}", "size": 1, "color": "cyan"})
+    elif state == "TRAVEL":
+        title = "Traveling for Work"
+        lines = [{"text": title, "size": 3, "color": "white"}]
+        if location:
+            lines.append({"text": f"({location})", "size": 2, "color": "cyan", "wrap": True})
+        if back:
+            lines.append({"text": f"Returning {back}", "size": 1, "color": "white"})
+    elif state == "HOLIDAY":
+        title = "Holiday"
+        lines = [{"text": event_title or title, "size": 3, "color": "white", "wrap": True}]
+    else:
+        return None
+    return {"_name": state.lower(), "title": title, "lines": lines}
 
 
 def build_display(store: DataStore) -> dict:
-    state, return_date, event_title, event_location = get_work_state(store)
+    status = _status_page(store)
+    if status and _page_enabled(status["_name"]):
+        return {"pages": [status], "display_mode": status["_name"].upper()}
 
-    layout_pages = get_raw_layout().get("pages") or {}
+    def build_clock(store: DataStore) -> dict:
+        return build_clock_page((store.cfg.get("location") or {}).get("timezone"))
 
-    def _enabled(name: str) -> bool:
-        # The editor has one Calendar switch, so it governs the empty view too.
-        if name == "calendar_empty" and not _enabled("calendar"):
-            return False
-        return (layout_pages.get(name) or {}).get("enabled", True)
+    pages = []
+    for build in (build_clock, build_now_playing_page, build_calendar_page,
+                  build_weather_page, build_commute_page):
+        try:
+            page = build(store)
+            if page and _page_enabled(page["_name"]):
+                pages.append(page)
+        except Exception as exc:
+            print(f"[pages] {build.__name__} failed: {exc}")
 
     # One sky-driven gradient shared by every page this cycle (None = disabled).
     bg = _display_bg(store)
-
-    def _result(pages, mode):
-        if bg:
-            for p in pages:
-                p.setdefault("bg", bg)
-        return {"pages": pages, "display_mode": mode}
-
-    # Status pages honour the layout editor's per-page enabled toggle; when
-    # disabled, fall through to the normal rotation instead.
-    if state == "WFH" and _enabled("wfh"):
-        return {"pages": [{"_name": "wfh", "title": "Working From Home", "lines": [
-            {"text": "Working From Home", "size": 3, "color": "white"},
-        ]}], "display_mode": "WFH"}
-
-    if state == "OOO" and _enabled("ooo"):
-        ret_str = return_date.strftime("%a %b %-d") if return_date else ""
-        lines   = [{"text": "Out of Office", "size": 3, "color": "white"}]
-        if ret_str:
-            lines.append({"text": f"Returning on {ret_str}", "size": 1, "color": "cyan"})
-        return {"pages": [{"_name": "ooo", "title": "Out of Office", "lines": lines}], "display_mode": "OOO"}
-
-    if state == "TRAVEL" and _enabled("travel"):
-        ret_str = return_date.strftime("%a %b %-d") if return_date else ""
-        lines = [{"text": "Traveling for Work", "size": 3, "color": "white"}]
-        if event_location:
-            lines.append({"text": f"({event_location})", "size": 2, "color": "cyan", "wrap": True})
-        if ret_str:
-            lines.append({"text": f"Returning {ret_str}", "size": 1, "color": "white"})
-        return {"pages": [{"_name": "travel", "title": "Traveling for Work", "lines": lines}], "display_mode": "TRAVEL"}
-
-    if state == "HOLIDAY" and _enabled("holiday"):
-        title_text = event_title or "Holiday"
-        return {"pages": [{"_name": "holiday", "title": "Holiday", "lines": [
-            {"text": title_text, "size": 3, "color": "white", "wrap": True},
-        ]}], "display_mode": "HOLIDAY"}
-
-    tz = (store.cfg.get("location") or {}).get("timezone")
-
-    pages = []
-    if _enabled("clock"):
-        pages.append(build_clock_page(tz))
-
-    for fn in (build_spotify_page, build_calendar_page, build_weather_page, build_commute_page):
-        try:
-            page = fn(store)
-            if page and _enabled(page.get("_name", "")):
-                pages.append(page)
-        except Exception as exc:
-            print(f"[pages] {fn.__name__} failed: {exc}")
-
-    return _result(pages, "NORMAL")
+    if bg:
+        for page in pages:
+            page.setdefault("bg", bg)
+    return {"pages": pages, "display_mode": "NORMAL"}
 
 
 def get_display(store: DataStore) -> dict:

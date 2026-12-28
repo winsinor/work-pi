@@ -1,8 +1,8 @@
 requests
 Pillow
 numpy
-icalendar
-recurring-ical-events
+icalendar>=6.1.0
+recurring-ical-events>=2.0
 cairosvg
 gpiozero
 RPi.GPIO

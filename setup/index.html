@@ -159,6 +159,7 @@
     <div class="tab in-group"        data-tab="keys"          data-group="setup">API Keys</div>
     <div class="tab in-group"        data-tab="calendar"      data-group="setup">Calendar</div>
     <div class="tab in-group"        data-tab="spotify"       data-group="setup">Spotify</div>
+    <div class="tab in-group"        data-tab="navidrome"     data-group="setup">Navidrome</div>
     <div class="tab in-group"        data-tab="hardware"      data-group="setup">Hardware</div>
     <div class="tab"                 data-tab="display"       data-group="settings">Display</div>
     <div class="tab"                 data-tab="intervals"     data-group="settings">Schedule</div>
@@ -502,6 +503,34 @@
   </div>
 
   <!-- ── Display behaviour (tweaks) ── -->
+
+  <!-- ── Navidrome ── -->
+  <div class="panel" id="panel-navidrome">
+    <div class="section">
+      <div class="section-title">Navidrome — Now Playing</div>
+      <p style="color:var(--muted);font-size:13px;margin-bottom:12px">
+        Shows what you're playing from your own Navidrome server, in any app that uses it.
+        You can use it alongside Spotify; if both are playing, Navidrome is shown.
+      </p>
+      <div class="field">
+        <label>Server address</label>
+        <input type="text" id="navidrome-url" placeholder="http://192.168.1.20:4533" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <p class="hint">Must be reachable from the Pi. Leave blank to turn this off.</p>
+      </div>
+      <div class="field">
+        <label>Username</label>
+        <input type="text" id="navidrome-username" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        <p class="hint">Only this account's music is shown, not other users'.</p>
+      </div>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" id="navidrome-password" autocomplete="new-password">
+      </div>
+      <button class="btn" id="btn-navidrome-test">Test connection</button>
+      <p id="navidrome-result" class="hint" style="margin-top:8px"></p>
+    </div>
+  </div>
+
   <div class="panel" id="panel-display">
     <div class="section">
       <div class="section-title">Page Dwell</div>
@@ -511,7 +540,7 @@
           <input type="range" id="disp-dwell" min="2" max="30" step="1">
           <span class="range-val" id="disp-dwell-val">8s</span>
         </div>
-        <p class="hint">Spotify and Calendar pages may extend up to 3× this value while scrolling text completes a full pass.</p>
+        <p class="hint">The Calendar page may stay up to 3× longer so a long scrolling title can finish.</p>
       </div>
     </div>
     <div class="section">
@@ -718,7 +747,7 @@ function toast(msg, type='success') {
 
 // Tabs are grouped into one-time Setup, frequently-tweaked Settings, and Layout.
 const GROUPS = {
-  setup:    ['wifi','location','addresses','keys','calendar','spotify','hardware'],
+  setup:    ['wifi','location','addresses','keys','calendar','spotify','navidrome','hardware'],
   settings: ['display','intervals','keywords','custom-images','security'],
   layout:   ['layout'],
 };
@@ -1030,6 +1059,10 @@ function populateForm(cfg) {
 
   $('spotify-client-id').value     = cfg.spotify?.client_id     || '';
   setSecretField('spotify-client-secret', cfg.spotify?.client_secret);
+
+  $('navidrome-url').value      = cfg.navidrome?.url      || '';
+  $('navidrome-username').value = cfg.navidrome?.username || '';
+  setSecretField('navidrome-password', cfg.navidrome?.password);
 }
 
 function updateStatus(cfg) {
@@ -1047,6 +1080,7 @@ function updateStatus(cfg) {
 
 function collectForm() {
   return {
+    navidrome: navidromeForm(),
     location: {
       lat:      parseFloat($('loc-lat').value) || 0,
       lon:      parseFloat($('loc-lon').value) || 0,
@@ -1495,6 +1529,34 @@ async function loadSpotifyRedirectUri() {
     $('spotify-redirect-uri').textContent = d.redirect_uri;
   } catch(e) {}
 }
+
+// ── Navidrome ─────────────────────────────────────────────────────────
+const navidromeForm = () => ({
+  url:      $('navidrome-url').value.trim(),
+  username: $('navidrome-username').value.trim(),
+  password: secretValue('navidrome-password'),
+});
+
+$('btn-navidrome-test').addEventListener('click', async () => {
+  const result = $('navidrome-result');
+  $('btn-navidrome-test').disabled = true;
+  result.style.color = '';
+  result.textContent = 'Connecting…';
+  try {
+    const r = await fetch('/api/navidrome/test', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(navidromeForm()),
+    });
+    const d = await r.json();
+    result.style.color = r.ok ? 'var(--green)' : 'var(--red)';
+    result.textContent = r.ok ? `Connected ✓ — now click Save settings.` : d.error;
+  } catch(e) {
+    result.style.color = 'var(--red)';
+    result.textContent = 'Test failed: ' + e.message;
+  }
+  $('btn-navidrome-test').disabled = false;
+});
 
 $('btn-spotify-save').addEventListener('click', async () => {
   const clientId     = $('spotify-client-id').value.trim();

@@ -8,3 +8,4 @@ config.last-good.json
 config.json.broken
 *.tmp
 .pytest_cache/
+.coverage

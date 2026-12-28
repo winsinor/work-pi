@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# deploy — pull latest from main and restart work-dashboard
+# deploy — pull latest from main, install it and restart work-dashboard
+#
+# Runs in two halves so that an update is always installed by its own version of
+# this script: the first pulls, then starts the freshly pulled copy with --install.
 set -euo pipefail
 
 REPO="/home/pi/work-pi"
@@ -7,6 +10,8 @@ INSTALL_DIR="/home/pi/work-dashboard"
 SERVICE="work-dashboard"
 
 cd "$REPO"
+
+if [ "${1:-}" != "--install" ]; then
 
 # Layout backup: save to home dir (outside the repo, outside the install dir)
 # so neither git operations nor rsync can ever touch it.
@@ -44,6 +49,9 @@ if [ -n "$(as_owner git log --oneline origin/main..HEAD)" ]; then
 fi
 as_owner git reset --hard origin/main
 
+exec bash "$REPO/deploy" --install
+fi
+
 echo "==> Syncing to $INSTALL_DIR …"
 # work_layout.json is intentionally excluded — the install dir's copy is the
 # live layout edited via the editor and must never be overwritten by a deploy.
@@ -61,7 +69,58 @@ fi
 echo "==> Merging new layout entries …"
 sudo python3 "$REPO/merge_layout.py" "$REPO/work_layout.json" "$INSTALL_DIR/work_layout.json"
 
+# ── systemd unit ──────────────────────────────────────────────────────────────
+
+UNIT="/etc/systemd/system/$SERVICE.service"
+unit_changed=
+if [ -f "$UNIT" ] && ! cmp -s "$REPO/$SERVICE.service" "$UNIT"; then
+    if grep -q '^User=' "$UNIT" && ! grep -q '^User=root$' "$UNIT"; then
+        echo "==> $UNIT runs as another user — leaving it as it is"
+    else
+        echo "==> Updating the service definition …"
+        # Settings made by editing the installed unit move to a drop-in file,
+        # where updates can't touch them.
+        if grep -q '^Environment=' "$UNIT"; then
+            sudo mkdir -p "$UNIT.d"
+            { echo "[Service]"; grep '^Environment=' "$UNIT"; } | sudo tee "$UNIT.d/local.conf" >/dev/null
+        fi
+        sudo cp "$UNIT" "$UNIT.previous"
+        sudo cp "$REPO/$SERVICE.service" "$UNIT"
+        sudo systemctl daemon-reload
+        unit_changed=1
+    fi
+fi
+
+# ── Restart, and check that it stays up ───────────────────────────────────────
+
+# systemd restarts a crashing service every 10s, so one that keeps running for
+# 25s without a restart has started properly.
+stays_up() {
+    local _
+    for _ in 1 2 3 4 5; do
+        sleep 5
+        [ "$(systemctl show -p NRestarts --value "$SERVICE")" = 0 ] || return 1
+        [ "$(systemctl show -p ActiveState --value "$SERVICE")" = active ] || return 1
+    done
+}
+
 echo "==> Restarting $SERVICE …"
 sudo systemctl restart "$SERVICE"
+echo "==> Checking that it stays up (25s) …"
+if ! stays_up; then
+    if [ -n "$unit_changed" ]; then
+        echo "==> It didn't start with the new service definition — going back to the previous one"
+        sudo cp "$UNIT.previous" "$UNIT"
+        sudo systemctl daemon-reload
+        sudo systemctl restart "$SERVICE"
+        if stays_up; then
+            echo "==> Running again with the previous definition. Please report this log:"
+            echo "    sudo journalctl -u $SERVICE -n 80 --no-pager"
+            exit 1
+        fi
+    fi
+    echo "==> $SERVICE keeps stopping. See: sudo journalctl -u $SERVICE -n 80 --no-pager"
+    exit 1
+fi
 
 echo "==> Done. Logs: journalctl -u $SERVICE -f"
