@@ -13,6 +13,8 @@ SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 REPO=/home/pi/work-pi
 APP=/home/pi/work-dashboard
 UNIT=/etc/systemd/system/work-dashboard.service
+cd /            # `pi` can't read the folder this starts in
+export HOME=/root
 
 step() { echo; echo "── $* ──"; }
 fail() {

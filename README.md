@@ -402,7 +402,7 @@ You'll see a setup form organised into three groups, selected with the segmented
 control at the top:
 
 - **Setup** — one-time configuration: WiFi, Location, Addresses, API Keys,
-  Calendar, Spotify, and Hardware (resolution, framebuffer, rotation, GPIO,
+  Calendar, Spotify, Navidrome, and Hardware (resolution, framebuffer, rotation, GPIO,
   font).
 - **Settings** — things you tweak day-to-day: Display (page dwell + sleep
   schedule), Schedule (data refresh intervals + commute window), Keywords, and
@@ -500,6 +500,18 @@ checks if the keyword appears *anywhere* in the title.
 
 ---
 
+### Navidrome tab (Setup group)
+
+Shows what you're playing from your own [Navidrome](https://www.navidrome.org)
+server, in any app that uses it.
+
+1. Enter the server's address as the Pi can reach it, such as
+   `http://192.168.1.20:4533`, and your Navidrome username and password.
+2. Click **Test connection**, then **Save settings**.
+
+Only your own account's music appears. If Spotify is playing too, Navidrome is
+shown. On older Navidrome versions the progress bar is approximate.
+
 ### Hardware tab (Setup group)
 
 Physical display and button wiring — set once when you build the unit.
@@ -593,6 +605,10 @@ You should see `Active: active (running)`. View the live log:
 ```bash
 sudo journalctl -u work-dashboard -f
 ```
+
+The service restarts itself if it crashes or if the display freezes for 5 minutes.
+It can only write to its own folder. To change its settings, use
+`sudo systemctl edit work-dashboard`, which updates don't touch.
 
 ### 5d. Stop/restart
 
@@ -1018,6 +1034,11 @@ Common causes:
 
 ### Slow rendering on Pi 1 B+ / Zero W
 
+To see what's slow on your Pi, run this. Its output contains nothing private:
+```bash
+sudo python3 /home/pi/work-dashboard/timing_report.py
+```
+
 The display should still be usable — rendering takes ~0.5–1 second per frame.
 To speed things up:
 
@@ -1272,6 +1293,7 @@ sudo journalctl -u work-dashboard -n 50 --no-pager
 | Geocoding | [TomTom Search API](https://developer.tomtom.com/search-api/documentation/geocoding-service/geocode) | API key (free) | Used once at startup per address |
 | Routing | [TomTom Routing API](https://developer.tomtom.com/routing-api/documentation/routing/calculate-route) | API key (free) | Real-time traffic included |
 | Incidents | [TomTom Traffic Incidents](https://developer.tomtom.com/traffic-api/documentation/traffic-incidents/incident-details) | API key (free) | Identifies accident/road work cause |
+| Now playing | Spotify Web API, or [Navidrome](https://www.navidrome.org) (Subsonic API) | Your account | Both optional |
 | Calendar | Outlook ICS / iCalendar | None (URL) | Any `.ics` webcal URL works |
 
 All weather and AQI data is fetched from free, no-account APIs.

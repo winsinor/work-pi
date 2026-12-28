@@ -1,6 +1,6 @@
 # CLAUDE.md — work-pi dashboard
 
-Raspberry Pi 1B+ desk dashboard with a 320×240 ILI9341 SPI TFT display. Fetches weather, commute times, calendar events, AQI, and Spotify now-playing; renders pages as RGB565 frames written directly to `/dev/fb1`.
+Raspberry Pi 1B+ desk dashboard with a 320×240 ILI9341 SPI TFT display. Fetches weather, commute times, calendar events, AQI, and what's playing on Spotify or Navidrome; renders pages as RGB565 frames written directly to `/dev/fb1`.
 
 ## Hardware
 
@@ -37,6 +37,8 @@ deploy
 
 `deploy` resets the repo to `origin/main`. Local edits in `/home/pi/work-pi` are first saved to `/home/pi/work-pi-local-changes.patch`, and local commits to the branch `local-backup`. Git always runs as the repo's owner, so it also works from the overlay's Deploy button (which runs as root).
 
+`deploy` also keeps the systemd unit up to date: it installs a changed `work-dashboard.service`, moves hand-made `Environment=` lines to `/etc/systemd/system/work-dashboard.service.d/local.conf`, then watches the service for 25s. If the new unit won't stay up it goes back to the previous one. It pulls first and then re-runs itself (`--install`), so an update is installed by its own version of the script.
+
 > **Note**: `sudo deploy` won't work — sudo's PATH excludes `/usr/local/bin`. Use `deploy` as the `pi` user, or run the full rsync one-liner above.
 
 ## Development workflow
@@ -70,14 +72,23 @@ sudo evtest /dev/input/event4
 | File | Purpose |
 |------|---------|
 | `work_display.py` | Main loop: fetch → render → write to fb |
-| `render.py` | PIL rendering, `load_layout()`, `render_page_rgb565()`, `_img_to_rgb565()`, `solid_frame()` |
+| `render.py` | Picks the renderer for a page: `render_page_rgb565()`, `render_page_pil()`, frame cache, custom images, sleep frame |
+| `text_page.py` | `TextPage`: every text/icon/grid page, one method per kind of line |
+| `now_playing_page.py` | Draws the now-playing page. Never uses the network: `prefetch_art()` runs on the fetch threads |
+| `page_layout.py` | `load_layout()`: defaults + `work_layout.json`, scaled to the display |
+| `drawing.py` | Fonts, colours, gradients, text fitting, `to_rgb565()`, rotation |
+| `weather_icons.py`, `scrolling.py` | Weather icons; scrolling long calendar titles |
 | `pages.py` | Page data builders (`build_display()`, `build_spotify_page()`, etc.) |
-| `data.py` | All data fetchers (weather, commute, calendar, AQI, Spotify) + `DataStore` + `_Cache` |
+| `data.py` | Weather, commute, calendar and AQI fetchers + `DataStore` + `_Cache` |
+| `now_playing.py` | Spotify and Navidrome: what's playing, and album art downloads |
+| `watchdog.py` | Tells systemd the display loop is alive |
+| `timing_report.py` | Run on the Pi to measure each part: `sudo python3 /home/pi/work-dashboard/timing_report.py` |
+| `demo_pages.py` | Sample pages for the editor preview, tests and timing report |
 | `stats.py` | `StatsMonitor` + `render_stats_rgb565()` — bitmap-font stats overlay |
 | `touch.py` | evdev touch reader — unbuffered, dual-axis coord capture |
 | `setup_server.py` | HTTP config server (port 8080) + layout editor backend + Spotify OAuth |
 | `config.py` | `load()`, `is_complete()`, `resolve_font_path()` |
-| `setup/index.html` | Setup web UI (Wi-Fi, location, API keys, Spotify, display, GPIO, etc.) |
+| `setup/index.html` | Setup web UI (Wi-Fi, location, API keys, Spotify, Navidrome, display, GPIO, etc.) |
 | `editor/work/` | Layout editor (HTML + JS + CSS) |
 | `deploy` | One-liner update script: git pull + rsync + restart |
 | `auto-deploy.sh` | Optional auto-deploy script (systemd timer, every 2 min). **Disabled by default** — its `git fetch` rewrites `.git` each run; use `deploy` instead, or enable `auto-deploy.timer` |
@@ -86,7 +97,8 @@ sudo evtest /dev/input/event4
 | `work_layout.json` | Visual layout overrides — committed, edited via `/editor/work` |
 | `config.example.json` | Template for config.json |
 | `config.last-good.json` | Written automatically: last `config.json` that parsed. Used if a hand edit breaks the file, so the settings and web password survive (the broken file is kept as `config.json.broken`) — **gitignored** |
-| `tests/` | `python3 -m pytest tests` (needs `pytest`; `gpiozero` optional). No Pi or network needed. Run before every push |
+| `tests/` | `python3 -m pytest tests` (needs `pytest`; `gpiozero` optional). No Pi or network needed. Run before every push. `service_test.sh` needs a throwaway machine with systemd, so it only runs in CI |
+| `.github/workflows/tests.yml` | Runs on every push: tests on Python 3.9 and 3.13, ruff, shellcheck, and `service_test.sh` (deploy, watchdog, restrictions, power off) |
 | `icons/spotify_logo.png` | Official Spotify full logo (not committed — place manually on Pi) |
 
 ## Architecture
@@ -94,14 +106,14 @@ sudo evtest /dev/input/event4
 ```
 work_display.py
   ├── _fetch_gate (threading.Event) — cleared while asleep; fetch threads block on it
-  ├── _start_fetch_threads()  — weather/commute/calendar/aqi/spotify loops (daemon threads)
+  ├── _start_fetch_threads()  — weather/commute/calendar/aqi/spotify/navidrome loops (daemon threads)
   │     each loop calls _fetch_gate.wait() before every network fetch; these threads
   │     are the only network users — the main loop just reads caches (data.get_*)
   ├── _start_button_threads() — gpiozero K2/K3 wiring; buttons kept in `_buttons`
   ├── touch.start_touch()     — evdev touch → nav queue or stats toggle
   ├── _nav_q (Queue[int])     — +1 / -1 change page, 0 = state changed (stats, deploy, power off, wake)
   ├── _ci_files_cache         — custom images glob cached by directory mtime
-  └── main loop
+  └── Dashboard.run() → step() — one method per mode, pings the watchdog each time round
         ├── sleep mode: clears _fetch_gate, renders "zzz" screensaver, waits on _nav_q(30s)
         ├── stats mode: stats_mod.render_stats_rgb565() → fb, wait on _nav_q(2s)
         └── page mode:  render_page_rgb565(page, layout) → fb, wait on _nav_q(dwell, or the next minute)
@@ -110,14 +122,14 @@ work_display.py
 **Config vs layout separation**: `config.json` (setup screen) = operational settings. `work_layout.json` (layout editor) = visual/positional layout. They don't overlap. `page_dwell_s` lives only in config.
 
 **Page rendering dispatch** in `render_page_pil`:
-1. `_name == "spotify"` → `render_spotify_page()` (album art + text)
+1. `_name == "spotify"` → `now_playing_page.py` (album art + text; also Navidrome — the name stays so saved layouts keep working)
 2. `_name == "custom_image"` → `render_custom_image_page()` (full-frame image)
 3. Everything else → standard text/icon/grid renderer
 
 ## Layout scaling
 
 `work_layout.json` stores absolute pixel coordinates at whatever canvas size it was
-originally designed at. `render.py:load_layout()` auto-scales everything to the actual
+originally designed at. `page_layout.py:load_layout()` auto-scales everything to the actual
 display size (`display_w`/`display_h` from config) at runtime — so the JSON does **not**
 need to match the display resolution. **Do not rewrite `work_layout.json` to match display
 dimensions.**
@@ -224,7 +236,7 @@ File list is cached by directory mtime (`_ci_files_cache`) — only re-scanned w
 
 ## RGB565 framebuffer
 
-Shared helper `_img_to_rgb565(img)` in `render.py`, imported by `stats.py`. Uses numpy fast path when available (~5–10x faster on ARMv6), falls back to pure Python:
+Shared helper `to_rgb565(img)` in `drawing.py`. Uses numpy fast path when available (~5–10x faster on ARMv6), falls back to pure Python:
 
 ```python
 # numpy path (preferred)
@@ -242,6 +254,16 @@ return buf.astype('<u2').tobytes()
 - **Custom image cache**: keyed by `(path, mtime, W, H)` — `Image.open/fit` only runs on first render per track
 - **Font cache**: stats overlay fonts loaded once at module level via `_ensure_stats_fonts()`
 - **Spotify album art cache**: keyed by `(url, size)` — network fetch only on first render per track; cleared at 30 entries
+
+## Navidrome now-playing
+
+Set up under **Setup → Navidrome** (address, username, password, Test connection). Config: `navidrome: {url, username, password, update_interval_s}`; a blank address turns it off.
+
+- Uses the Subsonic API (`getNowPlaying`, `getCoverArt`, `ping`). `getNowPlaying` lists every user's players; only the configured user's playing entry is used.
+- Newer servers send `state` and `positionMs`. Older ones only send `minutesAgo`, so the progress bar is approximate there.
+- The login goes in the form body as a salted token, never in the URL, and redirects aren't followed. A wrong login is retried every 10 minutes, not every poll.
+- Navidrome wins if both it and Spotify are playing.
+- The setup page's Test button only reuses the saved password for the saved address.
 
 ## Spotify now-playing
 
@@ -272,19 +294,19 @@ Page only appears in rotation while music is actively playing. Disappears within
 - `GET /spotify/callback` — exchanges code for tokens, saves refresh_token, returns success page
 - `GET /api/spotify/status` — returns `{connected, has_credentials}`
 
-**Spotify page layout** (`render.py → render_spotify_page`):
+**Now-playing page layout** (`now_playing_page.py`):
 - `HEADER_H = 42` — header bar height
 - `BAR_ZONE = 34` — bottom zone for progress bar + time labels (14pt)
 - `LOGO_H = round((HEADER_H - 10) * 0.8)` — logo height (≈26px); right-aligned with 3px right margin
 - Logo: loaded from `icons/spotify_logo.png` (official full Spotify logo PNG, aspect-ratio scaled to fit). Falls back to drawn icon + "Spotify" text if file absent.
   - To install: `cp Spotify_Full_Logo_RGB_Green.png /home/pi/work-dashboard/icons/spotify_logo.png`
-  - `_load_spotify_logo(target_h)` in render.py handles the cache
+  - `_load_spotify_logo(target_h)` handles the cache
 - Album art: pinned to `CONTENT_Y + 2` (near top of content area, not centered)
 - Text layout: `GAP = 11` between track/artist/album; artist +5px down, album +2px down from computed positions
 - Track title: `_wrap_title()` tries 22pt→14pt (22pt = 20% larger base; shrinks to fit in 1 or 2 lines)
 - Artist and album: `_shrink_to_fit()` — both start at 16pt, shrink up to 25% (min 12pt) before truncating. Same parameters for both.
 - 2-line title: `block_h` includes both lines before `ty0` is computed; clamped to `CONTENT_Y+2` so nothing overlaps the header
-- Numpy fast path: `_render_spotify_fast()` caches static frame as uint16 H×W array; only re-renders the bottom `BAR_ZONE` rows on each tick for the progress bar
+- Numpy fast path: `render_now_playing_fast()` caches static frame as uint16 H×W array; only re-renders the bottom `BAR_ZONE` rows on each tick for the progress bar
 
 ## Sleep mode
 
@@ -305,7 +327,7 @@ Configured via Settings → Display tab.
 }
 ```
 
-**Fetch gate**: `_fetch_gate` is a `threading.Event` in `work_display.py`. All five fetch threads call `_fetch_gate.wait()` at the top of each loop. The main loop clears the gate when entering true sleep (not manually woken) and sets it when awake. No network calls happen while sleeping.
+**Fetch gate**: `_fetch_gate` is a `threading.Event` in `work_display.py`. All six fetch threads call `_fetch_gate.wait()` at the top of each loop. The main loop clears the gate when entering true sleep (not manually woken) and sets it when awake. No network calls happen while sleeping.
 
 **Manual wake**: touch or button press → `_sleep_woke_at = time.time()`. Display stays awake for `wake_minutes`. Fetch gate is re-opened immediately on manual wake.
 
@@ -316,8 +338,8 @@ When a data source hasn't refreshed in 2× its TTL, the page gets `stale=True` a
 ## Reactive background gradients
 
 Pages carry one of two background keys, both gated by the single `display.weather_bg` toggle (`pages._bg_enabled()`; default `true`, checkbox in Settings → Display). When off, no page sets either and everything renders on black.
-- `page["bg"] = [top_rgb, bottom_rgb]` → `render.py` fills a **vertical gradient** (`_fill_gradient()`). Used by the sky.
-- `page["bg_vignette"] = [edge_rgb, center_rgb]` → `render.py` fills an **edge→center vignette** (`_fill_vignette()`): saturated status colour glows in a thin band around the display border and fades to the center colour (the status palettes use a **black** center, so the middle of the screen stays black for legible text). `_vignette_t()`/`_vignette_at()` give the falloff — distance to the nearest edge over a band of `min(W,H) / _VIGNETTE_BAND_DIV` px (`_VIGNETTE_BAND_DIV = 8.0` → ~30px on a 240px-tall display). Used by the per-page status backgrounds. `bg_vignette` takes precedence over `bg` if both are present.
+- `page["bg"] = [top_rgb, bottom_rgb]` → `drawing.py` fills a **vertical gradient** (`fill_gradient()`). Used by the sky.
+- `page["bg_vignette"] = [edge_rgb, center_rgb]` → `drawing.py` fills an **edge→center vignette** (`fill_vignette()`): saturated status colour glows in a thin band around the display border and fades to the center colour (the status palettes use a **black** center, so the middle of the screen stays black for legible text). `_vignette_t()`/`_vignette_at()` give the falloff — distance to the nearest edge over a band of `min(W,H) / _VIGNETTE_BAND_DIV` px (`_VIGNETTE_BAND_DIV = 8.0` → ~30px on a 240px-tall display). Used by the per-page status backgrounds. `bg_vignette` takes precedence over `bg` if both are present.
 
 Both paths have a numpy fast path + a PIL fallback.
 
@@ -330,18 +352,18 @@ Both paths have a numpy fast path + a PIL fallback.
 - `_ramp(stops, t)` blends a 3-stop (calm, mid, hot) palette; each stop is an `(edge, center)` pair, blended independently so the result is itself an `(edge, center)` vignette. `_CALM_VIG`/`_GO_VIG`/`_WARM_VIG`/`_HOT_VIG` are the module-level palettes — bright saturated edges, dark centers.
 
 - Spotify/custom-image pages have their own renderers and ignore both keys.
-- Editor preview: `setup_server._DEMO_PAGES` carries sample backgrounds — `_DEMO_BG` (clear-day sky `bg`) on the forecast and empty-calendar demos, plus representative warm `bg_vignette` values on the `calendar`/`commute` demos — so layout text contrast is previewable.
+- Editor preview: `demo_pages.DEMO_PAGES` carries sample backgrounds — `_DEMO_BG` (clear-day sky `bg`) on the forecast and empty-calendar demos, plus representative warm `bg_vignette` values on the `calendar`/`commute` demos — so layout text contrast is previewable.
 
 ## Layout editor
 
 - Canvas is 320×240 — matches display, no coordinate translation needed
 - Line positions stored in `work_layout.json → line_positions[page_name][index]`
 - `setAt()` in app.js pads arrays with `{}` when setting out-of-bounds indices — prevents sparse arrays → JSON null → Python None → `.get()` crash
-- `render.py` normalizes positions on read: `[(p if isinstance(p, dict) else {}) for p in positions]`
+- `text_page.py` normalizes positions on read: `[(p if isinstance(p, dict) else {}) for p in positions]`
 - Forecast page has "Preview state" dropdown: Normal / Stale data
 - Calendar page has "No upcoming events view" toggle for the empty-state preview
 
-**Demo pages** for preview (`setup_server.py → _DEMO_PAGES`): `forecast`, `forecast_stale`, `calendar`, `calendar_empty`, `commute`, `wfh`, `ooo`, `holiday`. Add new page variants here when adding features.
+**Demo pages** for preview (`demo_pages.py → DEMO_PAGES`): `forecast`, `forecast_stale`, `calendar`, `calendar_empty`, `commute`, `wfh`, `ooo`, `holiday`. Add new page variants here when adding features.
 
 **Adding a new tab to setup UI**: three edits, all required —
 1. add a `<div class="tab" data-tab="name" data-group="setup|settings|layout">` to the tabs bar,
@@ -349,6 +371,14 @@ Both paths have a numpy fast path + a PIL fallback.
 3. add `"name"` to the matching group's array in the `GROUPS` map (`setup` / `settings` / `layout`).
 
 Forgetting the `GROUPS` entry means the tab never shows (group navigation only walks the array); a wrong `data-group` puts it in the wrong segment. `goTo()` indexes within the active group, so order in the array is the swipe/dot order.
+
+## Watchdog and service limits (`work-dashboard.service`)
+
+- **Watchdog**: `WatchdogSec=300`. Only the display loop calls `watchdog.ping()`, so a frozen screen stops the pings even if other threads run. systemd then aborts and restarts the service, and the log shows where each thread was stuck. Anything on the main loop that can wait longer than about 2 minutes must ping while it waits (see `_wait_for`).
+- **Limits**: the service runs as root (framebuffer, touch, GPIO, WiFi, time zone, power off) but can only write to its install folder and `/etc/NetworkManager/conf.d`. This contains file-writing bugs; it isn't a full sandbox, since root may still ask systemd to run things.
+- **Deploy** therefore runs outside the service, as `work-dashboard-deploy` (`systemd-run`). Its log: `journalctl -u work-dashboard-deploy`.
+- Don't add `ProtectKernelTunables`, `ProtectClock`, `PrivateDevices`, `DeviceAllow` (break GPIO or the framebuffer) or `MemoryDenyWriteExecute`.
+- If a new feature writes elsewhere, add the path to `ReadWritePaths`.
 
 ## SD-card / power-loss hardening (`harden.sh`)
 
@@ -398,8 +428,8 @@ Idempotent, backs up every edited file to `<file>.harden.bak`, supports `--dry-r
 - All fetchers retry on a 30-second backoff after any failure.
 - Fetch threads are daemon threads — they die with the main process.
 - Fetch threads block on `_fetch_gate` (threading.Event) while the display is in true sleep mode.
-- Spotify thread also invalidates `store.display.fetched_at = 0` when the track changes so the page appears/disappears promptly. If Spotify can't be reached for a minute, the page is hidden.
-- Error logs go through `_describe()`, which strips URLs — they contain the private calendar link and API keys.
+- The Spotify and Navidrome threads also invalidate `store.display.fetched_at = 0` when the track changes so the page appears/disappears promptly. If the service can't be reached for a minute, the page is hidden.
+- Error logs go through `_describe()`, which strips URLs — they contain the private calendar link and API keys. Never log addresses or coordinates either: people paste logs.
 
 **Git on Pi (service runs as root):**
 - If git push/pull fails with "insufficient permission for adding object to repository", root owns `.git/objects`: `sudo chown -R pi:pi /home/pi/work-pi/.git`
