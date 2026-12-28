@@ -12,7 +12,7 @@ try:
 except ImportError:
     _PIL_OK = False
 
-from render import _img_to_rgb565
+from drawing import to_rgb565
 
 # Top edge of the button zone: Power Off on the left half, Deploy on the right.
 # Drawn here, and work_display._on_long_press gates on the same value.
@@ -295,4 +295,4 @@ def render_stats_rgb565(monitor: StatsMonitor, W: int, H: int,
     if rotate_180:
         img = img.rotate(180)
 
-    return _img_to_rgb565(img)
+    return to_rgb565(img)

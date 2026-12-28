@@ -13,7 +13,7 @@ from data import (
     in_commute_window, later_today_desc, wind_cardinal,
     local_now,
 )
-from render import get_raw_layout
+from page_layout import get_raw_layout
 
 
 # ── Individual page builders ─────────────────────────────────────────────────

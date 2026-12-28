@@ -8,8 +8,10 @@ from PIL import Image, ImageDraw
 
 import data
 import pages
+import page_layout
 import render
 import setup_server
+import spotify_page
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONT = next((p for p in ("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
@@ -18,7 +20,7 @@ FONT = next((p for p in ("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
 
 
 def boxes(page_name):
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     info = {}
     render.render_page_pil(setup_server._DEMO_PAGES[page_name], layout, _out=info)
     return info["line_centers"]
@@ -26,7 +28,7 @@ def boxes(page_name):
 
 @pytest.mark.parametrize("name", sorted(setup_server._DEMO_PAGES))
 def test_demo_pages_render(name):
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     for rotate in (False, True):
         frame = render.render_page_rgb565(setup_server._DEMO_PAGES[name], layout, rotate_180=rotate)
         assert len(frame) == 320 * 240 * 2
@@ -42,7 +44,7 @@ OLD_CALENDAR = [{"y": 48, "h": 28}, {"y": 105, "h": 34}, {"y": 156, "h": 27}, {"
 
 
 def test_old_four_line_calendar_layout_is_migrated():
-    positions = render.apply_layout_overrides({"line_positions": {"calendar": OLD_CALENDAR}})
+    positions = page_layout.apply_layout_overrides({"line_positions": {"calendar": OLD_CALENDAR}})
     ys = [p["y"] for p in positions["line_positions"]["calendar"]]
     assert ys[:3] == [48, 105, 156] and ys[4] == 201 and 156 < ys[3] < 201
 
@@ -74,15 +76,15 @@ def test_odd_layout_values_do_not_crash(overrides):
     ("Bittersweet Symphony", True), ("Supercalifragilisticexpialidocious", False),
 ])
 def test_spotify_title_shrinks_before_truncating(title, whole):
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     draw = ImageDraw.Draw(Image.new("RGB", (320, 240)))
-    _, one, two, _ = render._wrap_title(draw, title, 154, layout)
+    _, one, two, _ = spotify_page._wrap_title(draw, title, 154, layout)
     assert (f"{one} {two}".strip() == title) == whole
 
 
 def test_new_page_never_gets_an_old_pages_frame():
     """Python reuses the id() of freed objects, so the cache must not key on it."""
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     title = "Quarterly planning review with the whole leadership team " * 4   # scrolls, so it's cached
 
     def lines(countdown):
@@ -108,7 +110,7 @@ def test_phone_photo_rotation_tag_is_applied(tmp_path):
     exif[0x0112] = 6                            # display rotated 90° clockwise
     img.save(path, exif=exif)
     out = render.render_page_pil({"_name": "custom_image", "image_path": str(path)},
-                                 render.load_layout(FONT, 320, 240))
+                                 page_layout.load_layout(FONT, 320, 240))
     r, g, b = out.getpixel((310, 120))          # so it belongs on the right
     assert r > 200 and b < 80
     r, g, b = out.getpixel((20, 120))
@@ -116,7 +118,7 @@ def test_phone_photo_rotation_tag_is_applied(tmp_path):
 
 
 def test_error_pages_are_not_cut_off(cfg):
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     store = data.DataStore(cfg)
     store.weather.error = store.calendar.error = "Check network connection"
     for page in (pages.build_weather_page(store), pages.build_calendar_page(store)):
@@ -164,7 +166,7 @@ def test_no_minus_zero(cfg):
 
 
 def test_three_digit_temperature_clears_the_aqi_value(cfg):
-    layout = render.load_layout(FONT, 320, 240)
+    layout = page_layout.load_layout(FONT, 320, 240)
     page = pages.build_weather_page(weather_store(cfg, temp=104, aqi=155))
     with_aqi = render.render_page_pil(page, layout).copy()
     bare = render.render_page_pil({**page, "lines": []}, layout).copy()

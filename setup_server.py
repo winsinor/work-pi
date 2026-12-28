@@ -505,7 +505,8 @@ _DEMO_PAGES: dict = {
 def _render_preview(page_name: str, posted_layout: dict,
                     icon: str | None, scale: int) -> tuple:
     """Build a demo page dict, render with PIL, return (PNG bytes, line_centers)."""
-    from render import apply_layout_overrides, render_page_pil
+    from page_layout import apply_layout_overrides
+    from render import render_page_pil
     from PIL import Image
 
     layout = apply_layout_overrides(posted_layout)
@@ -695,11 +696,11 @@ class SetupHandler(BaseHTTPRequestHandler):
         """Render a weather-icon thumbnail PNG (used by the layout editor picker)."""
         try:
             from PIL import Image, ImageDraw
-            from render import _draw_weather_icon
+            from weather_icons import draw_weather_icon
             SIZE = 48
             img = Image.new("RGB", (SIZE, SIZE), (18, 18, 18))
             draw = ImageDraw.Draw(img)
-            _draw_weather_icon(img, draw, icon_name, SIZE // 2, SIZE // 2, SIZE // 2 - 3)
+            draw_weather_icon(img, draw, icon_name, SIZE // 2, SIZE // 2, SIZE // 2 - 3)
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             png = buf.getvalue()
@@ -851,7 +852,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, 500)
 
         elif path == "/work/layout":
-            from render import apply_layout_overrides
+            from page_layout import apply_layout_overrides
             try:
                 with open(_LAYOUT_FILE) as f:
                     merged = apply_layout_overrides(json.load(f))

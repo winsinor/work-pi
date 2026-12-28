@@ -34,12 +34,10 @@ from pages import (
     build_deploy_failed_page,
     get_display,
 )
-from render import (
-    load_layout, render_page_rgb565, render_sleep_frame, solid_frame,
-    spotify_needs_scroll, spotify_scroll_complete,
-    calendar_needs_scroll, calendar_scroll_complete,
-    prefetch_spotify_art,
-)
+from page_layout import load_layout
+from render import render_page_rgb565, render_sleep_frame, solid_frame
+from scrolling import calendar_needs_scroll, calendar_scroll_complete
+from spotify_page import prefetch_spotify_art
 
 _SPOTIFY_SCROLL_TICK = 0.067  # seconds between re-renders (≈15 fps)
 
@@ -596,9 +594,7 @@ def main():
         except Exception as exc:
             print(f"[render] {name}: {exc!r}")
 
-        scrolling = (name == "spotify"  and spotify_needs_scroll()
-                     and not spotify_scroll_complete()) or \
-                    (name == "calendar" and calendar_needs_scroll()
+        scrolling = (name == "calendar" and calendar_needs_scroll()
                      and not calendar_scroll_complete())
         # A title still scrolling gets up to 3× the dwell to finish.
         remaining = (dwell * 3 if scrolling else dwell) - (time.monotonic() - _page_entered)
